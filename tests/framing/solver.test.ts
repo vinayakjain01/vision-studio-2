@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { solveFraming, isAnchorTrustworthy } from '@/framing/solver'
-import { FRAMING_PRESETS, type FramingSubject } from '@/framing/types'
+import { FRAMING_PRESETS, DEFAULT_CONSTRAINTS, type FramingSubject, type FramingSpec } from '@/framing/types'
 import type { Anchor, Anchors } from '@/vision/types'
 
 function anchor(x: number, y: number, confidence = 0.8, source: Anchor['source'] = 'keypoints'): Anchor {
@@ -265,5 +265,75 @@ describe('solveFraming: head_to_feet still applies when feet reads low-confidenc
     // head_to_feet's scale is a head_top->feet span at 84%; confirm the crop
     // reaches down toward the real feet y (1700), not the shallower ankle y.
     expect(result.crop.y + result.crop.height).toBeGreaterThan(1600)
+  })
+})
+
+/**
+ * Builder request (2026-12-01): let "Subject fills" go down to 0%, so a rule
+ * can show a photo exactly as shot — no subject-based zoom at all — instead
+ * of forcing some minimum crop tightness. `resolveCropHeight`'s `subject`
+ * branch already clamps its fraction to a 0.01 floor (never literally 0,
+ * which would divide by zero), so 0% and 1% already resolve identically: an
+ * enormous requested crop that the `shrink` overflow policy then has to
+ * shrink back down to fit inside the source — converging on the largest
+ * crop of the canvas's aspect ratio the source can hold. No solver change
+ * needed; this just confirms that existing floor already produces "the
+ * whole photo, uncropped" when the source's own aspect ratio matches the
+ * canvas's.
+ */
+describe('solveFraming: "Subject fills" at 0% with "shrink" overflow', () => {
+  it('resolves to the entire source image when the source aspect ratio matches the canvas', () => {
+    // CANVAS is 1080x1350 (0.8). 1200x1500 is the same 0.8 aspect ratio, so
+    // the largest canvas-shaped crop that fits inside the source IS the
+    // source — the clean case for asserting "no cropping happened" exactly.
+    const img = subject({}, 'product_only', 1500)
+
+    const spec: FramingSpec = {
+      strategies: [
+        {
+          id: 'whole_photo',
+          label: 'Whole photo',
+          requires: [],
+          minConfidence: 0,
+          shotTypes: [],
+          vertical: null,
+          horizontal: null,
+          scale: { mode: 'subject', heightPct: 0 },
+        },
+      ],
+      constraints: { ...DEFAULT_CONSTRAINTS, overflow: 'shrink' },
+      levelEyeLine: false,
+    }
+
+    const result = solveFraming(img, spec, CANVAS)
+
+    expect(result.crop).toEqual({ x: 0, y: 0, width: 1200, height: 1500 })
+    expect(result.overflow).toEqual({ left: 0, top: 0, right: 0, bottom: 0 })
+  })
+
+  it('behaves identically to 1% — confirms 0% is not a special, untested edge distinct from the solver\'s own floor', () => {
+    const img = subject({}, 'product_only', 1500)
+
+    const specAt = (heightPct: number): FramingSpec => ({
+      strategies: [
+        {
+          id: 'whole_photo',
+          label: 'Whole photo',
+          requires: [],
+          minConfidence: 0,
+          shotTypes: [],
+          vertical: null,
+          horizontal: null,
+          scale: { mode: 'subject', heightPct },
+        },
+      ],
+      constraints: { ...DEFAULT_CONSTRAINTS, overflow: 'shrink' },
+      levelEyeLine: false,
+    })
+
+    const atZero = solveFraming(img, specAt(0), CANVAS)
+    const atOne = solveFraming(img, specAt(1), CANVAS)
+
+    expect(atZero.crop).toEqual(atOne.crop)
   })
 })

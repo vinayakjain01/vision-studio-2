@@ -1127,11 +1127,12 @@ function ScaleControl({
         <Slider
           label="Subject fills"
           value={scale.heightPct}
-          min={10}
+          min={0}
           max={100}
           step={0.5}
           unit="% of height"
           onChange={value => update(index, { scale: { ...scale, heightPct: value } })}
+          hint="0% shows the photo exactly as shot — no subject-based zoom — cropped only as far as needed to match the canvas shape."
         />
       )}
 
