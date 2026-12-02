@@ -108,50 +108,47 @@ export interface BackgroundFillDependencyDecision {
  * underlying reason is still carried in the message for diagnosis; it is
  * just no longer a dead end.
  *
- * A `completed` dependency gets the SAME treatment unless it completed by
- * legitimately skipping (no overflow to fill / shot ineligible / template no
- * longer `ai_extend` — see `handleBackgroundFillJob`'s `{skipped: true}`
- * results). Production incident (2026-12-02): a template's backdrop prompt
- * was edited after an earlier `background_fill` job had already completed
- * and cached a real result for it. The cache key a render computes bakes in
- * the template's CURRENT content (`aiExtendCacheKind` hashes the composed
- * prompt), so the edit changed what key new renders look for — but the
- * dependency lookup here only keys on (sourceHash, templateId), which the
- * edit didn't change. Every render for a photo that had already been filled
- * once before the edit found that stale `completed` row forever, assumed
- * the cache was fine (it wasn't — this function is only ever consulted
- * right after the render's own authoritative cache check already missed),
- * and parked/failed without ever requesting a fresh fill. A `completed`
- * dependency with a real cached result is therefore no more trustworthy
- * here than a failed one; a `completed` dependency that legitimately
- * skipped IS trustworthy (there is nothing to regenerate), so that case
- * alone still short-circuits.
+ * A `completed` dependency gets the SAME treatment, with NO exceptions —
+ * including one that completed by "legitimately" skipping (no overflow to
+ * fill / shot ineligible / template no longer `ai_extend` — see
+ * `handleBackgroundFillJob`'s `{skipped: true}` results). An earlier version
+ * of this function trusted a skip unconditionally, reasoning "there's
+ * nothing to regenerate." That reasoning only holds if the skip's own
+ * finding can't go stale — but "no overflow to fill" depends on the
+ * template's framing/canvas, exactly like the cache key does, so it's
+ * exactly as stale-able as a real cached result.
+ *
+ * Production incident (2026-12-02), two layers of the same root cause: a
+ * template's backdrop prompt was edited after an earlier `background_fill`
+ * job had already completed and cached a real result. The cache key a
+ * render computes bakes in the template's CURRENT content
+ * (`aiExtendCacheKind` hashes the composed prompt), so the edit changed what
+ * key new renders look for — but the dependency lookup here only keys on
+ * (sourceHash, templateId), which the edit didn't change. Fixing just that
+ * (trusting every `completed` dependency EXCEPT a "skipped" one) surfaced
+ * the second layer within minutes: the SAME edit also meant a
+ * `background_fill` job that had completed-by-skipping ("no overflow to
+ * fill", computed against the OLD template, timestamped before the edit) no
+ * longer agreed with the render's own fresh overflow computation (against
+ * the NEW template) — the render kept finding that stale "skip" row and,
+ * trusting it as a permanent dead end, deferred forever with no progress and
+ * no eventual failure.
+ *
+ * There is no dependency outcome — completed with a result, or completed by
+ * skipping — that proves anything about what the CURRENT template needs.
+ * Every one of them gets a fresh attempt, the same as failed/cancelled.
+ * `ensureBackgroundFillQueued`'s own cooldown bounds the request rate; if a
+ * render and its background_fill job's overflow computations ever
+ * genuinely, persistently disagree even when both are fresh (rather than
+ * one being stale), that is a deeper bug in `computeAiExtendPlan`/
+ * `buildAiExtendTarget` diverging — not something this function can detect
+ * or should try to paper over.
  */
 export function resolveBackgroundFillDependency(
-  dependency: { status: JobRecord['status']; error: string | null; result?: Record<string, unknown> | null } | null,
+  dependency: { status: JobRecord['status']; error: string | null } | null,
   templateId: string,
   photoLabel: string
 ): BackgroundFillDependencyDecision {
-  if (dependency?.status === 'completed' && dependency.result?.skipped === true) {
-    // waitIsFree must be FALSE here, not true: there is no active work this
-    // render could still be waiting on (requeue is false — nothing will ever
-    // be queued) and no future event will ever unstick it. `waitIsFree: true`
-    // tells the caller to defer without charging an attempt — exactly right
-    // for "something is genuinely still in flight," but for an independent
-    // mismatch between what this render computed and what the background_fill
-    // job computed, that means the render just defers forever on every single
-    // poll, with NO progress and NO eventual failure to surface the mismatch.
-    // Confirmed live (2026-12-02, moments after this function's first version
-    // shipped): a batch sat at "0 of 11 rendered" with jobs repeatedly
-    // deferring on this exact message. Charging the attempt lets it exhaust
-    // max_attempts and fail with a clear error instead of hanging silently.
-    return {
-      requeue: false,
-      waitIsFree: false,
-      message: `AI-extended background not needed (template ${templateId}, photo ${photoLabel})`,
-    }
-  }
-
   if (dependency && (dependency.status === 'failed' || dependency.status === 'cancelled' || dependency.status === 'completed')) {
     return {
       requeue: true,

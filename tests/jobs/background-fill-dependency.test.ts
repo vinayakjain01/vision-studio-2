@@ -53,7 +53,7 @@ describe('resolveBackgroundFillDependency', () => {
     expect(decision.waitIsFree).toBe(false)
   })
 
-  it('requeues and waits for FREE when the dependency completed but the cache no longer matches — a stale fill, not a dead end', () => {
+  it('requeues and waits for FREE when the dependency completed with a real cached result that no longer matches — a stale fill, not a dead end', () => {
     // Production incident (2026-12-02): a template was edited (new backdrop
     // prompt / framing) 31s before a bulk Generate run queued renders against
     // it. Those renders' own cache lookup (keyed on the template's CURRENT
@@ -62,30 +62,25 @@ describe('resolveBackgroundFillDependency', () => {
     // edit — same templateId, stale content. Reaching this function at all
     // already means the render's authoritative cache check just missed, so a
     // `completed` dependency is no more trustworthy than a failed one here.
-    const decision = resolveBackgroundFillDependency(
-      { status: 'completed', error: null, result: { cached: true, key: 'some/old/key.jpg', billed: true } },
-      'tpl_abc',
-      'abc123'
-    )
+    const decision = resolveBackgroundFillDependency({ status: 'completed', error: null }, 'tpl_abc', 'abc123')
     expect(decision.requeue).toBe(true)
     expect(decision.waitIsFree).toBe(true)
   })
 
-  it('does NOT requeue, and CHARGES an attempt, when the dependency completed by legitimately skipping — nothing to generate, and nothing will ever change', () => {
-    // Production incident (2026-12-02), minutes after this function's first
-    // version shipped: a batch sat at "0 of 11 rendered" indefinitely. This
-    // branch had requeue:false (correct — nothing to regenerate) but
-    // waitIsFree:true (wrong), so the render deferred forever on every poll,
-    // never charging an attempt and never failing. There is no dependency
-    // left to wait on, so this must charge the attempt like the "no
-    // dependency ever existed" case — eventually exhausting max_attempts and
-    // failing with a clear error, instead of hanging silently forever.
-    const decision = resolveBackgroundFillDependency(
-      { status: 'completed', error: null, result: { skipped: true, reason: 'no overflow to fill' } },
-      'tpl_abc',
-      'abc123'
-    )
-    expect(decision.requeue).toBe(false)
-    expect(decision.waitIsFree).toBe(false)
+  it('requeues and waits for FREE when the dependency completed by skipping (no overflow / ineligible) — that finding can go stale too, same as a cached result', () => {
+    // Production incident (2026-12-02), minutes after a first attempt at this
+    // fix shipped: that version trusted a "skipped: no overflow to fill"
+    // completion as a permanent dead end, reasoning there was nothing to
+    // regenerate. But "no overflow" depends on the template's framing/canvas
+    // — exactly as stale-able as the cache key. The SAME 12:00:50 template
+    // edit that broke the cache-key case also meant an older skip (computed
+    // against the pre-edit template) no longer agreed with the render's own
+    // fresh overflow computation. There is no way for this function to tell
+    // a stale skip from a permanent one, so every completed dependency —
+    // skipped or not — gets the same fresh-attempt treatment as failed or
+    // cancelled.
+    const decision = resolveBackgroundFillDependency({ status: 'completed', error: null }, 'tpl_abc', 'abc123')
+    expect(decision.requeue).toBe(true)
+    expect(decision.waitIsFree).toBe(true)
   })
 })
