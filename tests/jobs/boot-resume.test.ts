@@ -1,3 +1,4 @@
+import fs from 'fs'
 import path from 'path'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { createTestTenant } from '../helpers/tenancy-fixture'
@@ -6,6 +7,23 @@ import * as queue from '@/jobs/queue'
 import { getPool } from '@/jobs/pool'
 import { getControlDb } from '@/db/client'
 import { migrateControl } from '@/db/migrate'
+
+/**
+ * Production incident (2026-12-02): `instrumentation.ts` sat at the project
+ * root instead of under `src/`. This app uses a `src/` directory (see
+ * `src/middleware.ts`), and Next.js only looks for the instrumentation file
+ * INSIDE it in that layout — a root-level one is silently never loaded, so
+ * `next build` never emitted it and `register()`'s boot-resume logic below
+ * never ran on any production restart, despite every test in this file
+ * passing. Those tests import `register()` directly, which can't catch a
+ * "Next.js never found this file" problem — only the file's actual location
+ * can. A cheap, permanent guard against the regression recurring.
+ */
+it('instrumentation.ts lives under src/, not the project root, so Next.js actually loads it', () => {
+  const root = path.resolve(__dirname, '../..')
+  expect(fs.existsSync(path.join(root, 'src', 'instrumentation.ts'))).toBe(true)
+  expect(fs.existsSync(path.join(root, 'instrumentation.ts'))).toBe(false)
+})
 
 /**
  * Reported 2026-10-30: a "Generate" batch was mid-flight when an unrelated
@@ -69,7 +87,7 @@ describe('register() resumes the pool at boot if work is already queued', () => 
       }
     )
 
-    const { register } = await import('../../instrumentation')
+    const { register } = await import('../../src/instrumentation')
     await register()
 
     expect(getPool().isRunning()).toBe(true)
@@ -79,7 +97,7 @@ describe('register() resumes the pool at boot if work is already queued', () => 
   }, 15_000)
 
   it('does not start the pool when the queue is empty — a browsing-only boot pays for no idle workers', async () => {
-    const { register } = await import('../../instrumentation')
+    const { register } = await import('../../src/instrumentation')
     await register()
 
     expect(getPool().isRunning()).toBe(false)

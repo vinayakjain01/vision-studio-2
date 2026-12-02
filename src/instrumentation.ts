@@ -3,6 +3,18 @@
  * the server starts handling requests, in whichever runtime is configured
  * (this app only cares about `nodejs`; the edge runtime has no event loop of
  * its own to monitor the same way).
+ *
+ * MUST live under `src/` (next to `src/middleware.ts`), not at the project
+ * root — this app uses a `src/` directory, and Next.js only looks for the
+ * instrumentation file inside it in that layout. Production incident
+ * (2026-12-02): this file sat at the project root for who knows how long;
+ * `next build` silently never emitted it into `.next/server/` at all (only
+ * into the webpack module cache), so `register()` never ran on any restart
+ * and the boot-resume logic below — despite looking correct and passing its
+ * own tests — had never actually fired in production. A live "Generate"
+ * batch's already-queued jobs sat cold after every deploy restart, every
+ * time, silently "fixed" in practice only by some unrelated request
+ * happening to hit `ensurePoolRunning()` shortly afterward.
  */
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return
