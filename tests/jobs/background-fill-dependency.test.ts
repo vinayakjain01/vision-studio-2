@@ -53,8 +53,30 @@ describe('resolveBackgroundFillDependency', () => {
     expect(decision.waitIsFree).toBe(false)
   })
 
-  it('does NOT requeue when the dependency already completed — the render should read the cache instead, not hit this path at all, but the decision itself must not misfire', () => {
-    const decision = resolveBackgroundFillDependency({ status: 'completed', error: null }, 'tpl_abc', 'abc123')
+  it('requeues and waits for FREE when the dependency completed but the cache no longer matches — a stale fill, not a dead end', () => {
+    // Production incident (2026-12-02): a template was edited (new backdrop
+    // prompt / framing) 31s before a bulk Generate run queued renders against
+    // it. Those renders' own cache lookup (keyed on the template's CURRENT
+    // content) correctly misses, but the only background_fill job on record
+    // for this (photo, template ID) pair is a `completed` one from BEFORE the
+    // edit — same templateId, stale content. Reaching this function at all
+    // already means the render's authoritative cache check just missed, so a
+    // `completed` dependency is no more trustworthy than a failed one here.
+    const decision = resolveBackgroundFillDependency(
+      { status: 'completed', error: null, result: { cached: true, key: 'some/old/key.jpg', billed: true } },
+      'tpl_abc',
+      'abc123'
+    )
+    expect(decision.requeue).toBe(true)
+    expect(decision.waitIsFree).toBe(true)
+  })
+
+  it('does NOT requeue when the dependency completed by legitimately skipping — nothing to generate, not stale cache', () => {
+    const decision = resolveBackgroundFillDependency(
+      { status: 'completed', error: null, result: { skipped: true, reason: 'no overflow to fill' } },
+      'tpl_abc',
+      'abc123'
+    )
     expect(decision.requeue).toBe(false)
   })
 })

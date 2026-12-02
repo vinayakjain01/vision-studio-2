@@ -107,17 +107,44 @@ export interface BackgroundFillDependencyDecision {
  * doc comment already relies on for a dependency that's merely pending. The
  * underlying reason is still carried in the message for diagnosis; it is
  * just no longer a dead end.
+ *
+ * A `completed` dependency gets the SAME treatment unless it completed by
+ * legitimately skipping (no overflow to fill / shot ineligible / template no
+ * longer `ai_extend` — see `handleBackgroundFillJob`'s `{skipped: true}`
+ * results). Production incident (2026-12-02): a template's backdrop prompt
+ * was edited after an earlier `background_fill` job had already completed
+ * and cached a real result for it. The cache key a render computes bakes in
+ * the template's CURRENT content (`aiExtendCacheKind` hashes the composed
+ * prompt), so the edit changed what key new renders look for — but the
+ * dependency lookup here only keys on (sourceHash, templateId), which the
+ * edit didn't change. Every render for a photo that had already been filled
+ * once before the edit found that stale `completed` row forever, assumed
+ * the cache was fine (it wasn't — this function is only ever consulted
+ * right after the render's own authoritative cache check already missed),
+ * and parked/failed without ever requesting a fresh fill. A `completed`
+ * dependency with a real cached result is therefore no more trustworthy
+ * here than a failed one; a `completed` dependency that legitimately
+ * skipped IS trustworthy (there is nothing to regenerate), so that case
+ * alone still short-circuits.
  */
 export function resolveBackgroundFillDependency(
-  dependency: Pick<JobRecord, 'status' | 'error'> | null,
+  dependency: { status: JobRecord['status']; error: string | null; result?: Record<string, unknown> | null } | null,
   templateId: string,
   photoLabel: string
 ): BackgroundFillDependencyDecision {
-  if (dependency && (dependency.status === 'failed' || dependency.status === 'cancelled')) {
+  if (dependency?.status === 'completed' && dependency.result?.skipped === true) {
+    return {
+      requeue: false,
+      waitIsFree: true,
+      message: `AI-extended background not needed (template ${templateId}, photo ${photoLabel})`,
+    }
+  }
+
+  if (dependency && (dependency.status === 'failed' || dependency.status === 'cancelled' || dependency.status === 'completed')) {
     return {
       requeue: true,
       waitIsFree: true,
-      message: `retrying AI-extended background after a previous attempt (${dependency.error ?? 'cancelled'})`,
+      message: `retrying AI-extended background after a previous attempt (${dependency.error ?? dependency.status})`,
     }
   }
 
@@ -126,7 +153,7 @@ export function resolveBackgroundFillDependency(
     (dependency.status === 'pending' || dependency.status === 'claimed' || dependency.status === 'running')
 
   return {
-    requeue: !alive && dependency?.status !== 'completed',
+    requeue: !alive,
     waitIsFree: alive,
     message: `waiting for AI-extended background (template ${templateId}, photo ${photoLabel})`,
   }
