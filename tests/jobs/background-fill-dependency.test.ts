@@ -71,12 +71,21 @@ describe('resolveBackgroundFillDependency', () => {
     expect(decision.waitIsFree).toBe(true)
   })
 
-  it('does NOT requeue when the dependency completed by legitimately skipping — nothing to generate, not stale cache', () => {
+  it('does NOT requeue, and CHARGES an attempt, when the dependency completed by legitimately skipping — nothing to generate, and nothing will ever change', () => {
+    // Production incident (2026-12-02), minutes after this function's first
+    // version shipped: a batch sat at "0 of 11 rendered" indefinitely. This
+    // branch had requeue:false (correct — nothing to regenerate) but
+    // waitIsFree:true (wrong), so the render deferred forever on every poll,
+    // never charging an attempt and never failing. There is no dependency
+    // left to wait on, so this must charge the attempt like the "no
+    // dependency ever existed" case — eventually exhausting max_attempts and
+    // failing with a clear error, instead of hanging silently forever.
     const decision = resolveBackgroundFillDependency(
       { status: 'completed', error: null, result: { skipped: true, reason: 'no overflow to fill' } },
       'tpl_abc',
       'abc123'
     )
     expect(decision.requeue).toBe(false)
+    expect(decision.waitIsFree).toBe(false)
   })
 })

@@ -133,9 +133,21 @@ export function resolveBackgroundFillDependency(
   photoLabel: string
 ): BackgroundFillDependencyDecision {
   if (dependency?.status === 'completed' && dependency.result?.skipped === true) {
+    // waitIsFree must be FALSE here, not true: there is no active work this
+    // render could still be waiting on (requeue is false — nothing will ever
+    // be queued) and no future event will ever unstick it. `waitIsFree: true`
+    // tells the caller to defer without charging an attempt — exactly right
+    // for "something is genuinely still in flight," but for an independent
+    // mismatch between what this render computed and what the background_fill
+    // job computed, that means the render just defers forever on every single
+    // poll, with NO progress and NO eventual failure to surface the mismatch.
+    // Confirmed live (2026-12-02, moments after this function's first version
+    // shipped): a batch sat at "0 of 11 rendered" with jobs repeatedly
+    // deferring on this exact message. Charging the attempt lets it exhaust
+    // max_attempts and fail with a clear error instead of hanging silently.
     return {
       requeue: false,
-      waitIsFree: true,
+      waitIsFree: false,
       message: `AI-extended background not needed (template ${templateId}, photo ${photoLabel})`,
     }
   }
