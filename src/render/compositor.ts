@@ -146,21 +146,28 @@ const CENTER_NEAR_BLACK_RATIO_GAP = 0.5
 /**
  * Max standard deviation (red channel, 0-255 scale) an edge band can have
  * and still be treated as a flat, painted fill rather than photographed
- * content. Production incident (2026-12-05): a real photo — a model shot
+ * content. Production incident (2026-12-05): a real photo shoot — a model
  * against black draped studio fabric filling the frame — false-positived on
  * the two checks above (near-black edges, bright centre) exactly as hard as
  * the actual bug they were built to catch, because that composition
  * (bright subject, dark backdrop filling the edges) is an extremely common,
  * entirely normal piece of fashion photography, not a rare corner case.
- * Measured against that real photo's edge bands: stddev 6.5-14.7 depending
- * on the edge, from real fold/lighting/camera-noise texture. A
- * `fillStyle`/`fillRect` bug paints EXACTLY uniform pixels — stddev 0 on the
- * raw canvas this runs against, before any lossy re-encode. 3 sits with
- * wide margin below every real-photo measurement above and at the flat-fill
- * end, so it only catches an edge that's suspiciously perfectly smooth, not
- * one that's merely dark.
+ *
+ * First attempt at this constant used 3, calibrated from ONE photo in that
+ * shoot (measured stddev 6.5-14.7 across its edges). Deployed, then
+ * reproduced directly against the REAL pipeline (not a re-encoded copy) for
+ * the other 3 photos in the same batch, still failing: their worst edge —
+ * a different crop/pose where the flattest band happens to show less fold
+ * detail — measured 2.05, 2.51 and 2.83. All four are equally legitimate;
+ * 3 was simply too close to real measurements to hold across a whole
+ * shoot, not just its easiest example. 1 sits with real margin below the
+ * lowest of those four measurements and above a flat fill's true value: a
+ * `fillStyle`/`fillRect` bug paints EXACTLY uniform pixels on the raw
+ * canvas this runs against (before any lossy re-encode, and unaffected by
+ * downscaling a uniform region, which stays uniform) — stddev 0, not
+ * "low."
  */
-const EDGE_STDDEV_MAX = 3
+const EDGE_STDDEV_MAX = 1
 
 /**
  * Phase 2/3 (docs/ISSUES.md issue 3's invariant I3): samples the four edge

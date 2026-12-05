@@ -86,8 +86,8 @@ describe('detectAnomalousBlackEdges', () => {
     // however dark, has real camera noise, lighting falloff and fold
     // highlights — measurable per-pixel variance. Simulated here as noise
     // uniform over 0-12 (stddev ~3.7, comfortably above EDGE_STDDEV_MAX's
-    // flat-fill ceiling of 3, and still near-black — matching the real
-    // photo's measured 6.5-14.7 stddev on the edges that triggered this).
+    // flat-fill ceiling of 1, and still near-black — matching this photo's
+    // own measured 6.5-14.7 stddev on the edges that triggered this).
     const canvas = canvasOf(400, 500, ctx => {
       const bandPx = Math.max(2, Math.round(Math.min(400, 500) * 0.02)) // matches EDGE_BAND_FRACTION
       const image = ctx.createImageData(400, 500)
@@ -110,6 +110,43 @@ describe('detectAnomalousBlackEdges', () => {
       }
       ctx.putImageData(image, 0, 0)
       // Bright subject in the centre, same as a real render.
+      ctx.fillStyle = '#cc8844'
+      ctx.fillRect(100, 100, 200, 300)
+    })
+    expect(detectAnomalousBlackEdges(canvas, 400, 500)).toBe(false)
+  })
+
+  it('does NOT flag a real photo whose flattest edge band has only mild texture — the exact boundary case EDGE_STDDEV_MAX=3 still missed', () => {
+    // Production incident (2026-12-05), continued: a first fix set
+    // EDGE_STDDEV_MAX to 3, calibrated from only ONE photo in the batch
+    // (measured 6.5-14.7). Deployed, then reproduced directly against the
+    // real pipeline for the other 3 photos in the SAME batch — same
+    // backdrop, same shoot, still legitimate — and they kept failing: their
+    // worst (flattest) edge band measured 2.05, 2.51 and 2.83, because a
+    // different crop/pose can land its sampled edge band on a stretch of
+    // backdrop with less visible fold detail. Simulated here as noise
+    // uniform over 0-6 (stddev exactly 2.0) — below the old threshold of 3,
+    // above the new one of 1, and still near-black.
+    const canvas = canvasOf(400, 500, ctx => {
+      const bandPx = Math.max(2, Math.round(Math.min(400, 500) * 0.02))
+      const image = ctx.createImageData(400, 500)
+      let seed = 7
+      const noise = () => {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        return seed % 7 // 0-6, stddev exactly 2.0
+      }
+      for (let y = 0; y < 500; y++) {
+        for (let x = 0; x < 400; x++) {
+          const i = (y * 400 + x) * 4
+          const inEdgeBand = x < bandPx || x >= 400 - bandPx || y < bandPx || y >= 500 - bandPx
+          const v = inEdgeBand ? noise() : 200
+          image.data[i] = v
+          image.data[i + 1] = v
+          image.data[i + 2] = v
+          image.data[i + 3] = 255
+        }
+      }
+      ctx.putImageData(image, 0, 0)
       ctx.fillStyle = '#cc8844'
       ctx.fillRect(100, 100, 200, 300)
     })
