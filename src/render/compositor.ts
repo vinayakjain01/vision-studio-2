@@ -143,27 +143,51 @@ const EDGE_BAND_FRACTION = 0.02
 const EDGE_NEAR_BLACK_RATIO = 0.95
 /** How much higher the edge's near-black ratio must be than the centre's own, to rule out a genuinely all-black photo (a black garment on a black backdrop) rather than a corrupted background. */
 const CENTER_NEAR_BLACK_RATIO_GAP = 0.5
+/**
+ * Max standard deviation (red channel, 0-255 scale) an edge band can have
+ * and still be treated as a flat, painted fill rather than photographed
+ * content. Production incident (2026-12-05): a real photo — a model shot
+ * against black draped studio fabric filling the frame — false-positived on
+ * the two checks above (near-black edges, bright centre) exactly as hard as
+ * the actual bug they were built to catch, because that composition
+ * (bright subject, dark backdrop filling the edges) is an extremely common,
+ * entirely normal piece of fashion photography, not a rare corner case.
+ * Measured against that real photo's edge bands: stddev 6.5-14.7 depending
+ * on the edge, from real fold/lighting/camera-noise texture. A
+ * `fillStyle`/`fillRect` bug paints EXACTLY uniform pixels — stddev 0 on the
+ * raw canvas this runs against, before any lossy re-encode. 3 sits with
+ * wide margin below every real-photo measurement above and at the flat-fill
+ * end, so it only catches an edge that's suspiciously perfectly smooth, not
+ * one that's merely dark.
+ */
+const EDGE_STDDEV_MAX = 3
 
 /**
  * Phase 2/3 (docs/ISSUES.md issue 3's invariant I3): samples the four edge
  * bands and a central region of the FINAL (post-downscale) canvas and flags
- * a render whose edges are overwhelmingly near-black while its own centre
- * is not — the visible symptom of a `fillStyle` that silently fell back to
- * Canvas2D's black default (see `sanitizeBackgroundColor`'s doc comment),
- * and a reasonable proxy for "something painted the backdrop black" from
- * any other cause too. Comparing against the centre, rather than flagging
- * on the edge ratio alone, is what lets a genuinely all-black product photo
- * through — its centre is near-black as well, so the gap check fails and
- * nothing is flagged.
+ * a render whose edges are overwhelmingly near-black AND suspiciously flat
+ * while its own centre is not — the visible symptom of a `fillStyle` that
+ * silently fell back to Canvas2D's black default (see
+ * `sanitizeBackgroundColor`'s doc comment), and a reasonable proxy for
+ * "something painted the backdrop black" from any other cause too.
+ * Comparing against the centre, rather than flagging on the edge ratio
+ * alone, is what lets a genuinely all-black product photo through — its
+ * centre is near-black as well, so the gap check fails and nothing is
+ * flagged. The flatness check (see `EDGE_STDDEV_MAX`'s own doc comment) is
+ * what additionally lets a real dark backdrop through — darkness alone,
+ * even edge-to-edge, is completely ordinary in a photo; a perfectly
+ * uniform fill painted by a bug is not.
  */
 export function detectAnomalousBlackEdges(canvas: Canvas, width: number, height: number): boolean {
   const ctx = canvas.getContext('2d')
   const bandPx = Math.max(2, Math.round(Math.min(width, height) * EDGE_BAND_FRACTION))
 
-  function nearBlackRatio(x: number, y: number, w: number, h: number): number {
-    if (w <= 0 || h <= 0) return 0
+  function sampleStats(x: number, y: number, w: number, h: number): { nearBlackRatio: number; stddev: number } {
+    if (w <= 0 || h <= 0) return { nearBlackRatio: 0, stddev: 0 }
     const { data } = ctx.getImageData(x, y, w, h)
     let count = 0
+    let sum = 0
+    let sumSq = 0
     const total = w * h
     for (let i = 0; i < data.length; i += 4) {
       if (
@@ -173,28 +197,37 @@ export function detectAnomalousBlackEdges(canvas: Canvas, width: number, height:
       ) {
         count++
       }
+      // Red channel only, as a cheap variance proxy — a near-black pixel's
+      // three channels are necessarily close together, so this tracks the
+      // same signal a full 3-channel variance would at a third of the cost.
+      sum += data[i]
+      sumSq += data[i] * data[i]
     }
-    return total > 0 ? count / total : 0
+    const mean = total > 0 ? sum / total : 0
+    const variance = total > 0 ? sumSq / total - mean * mean : 0
+    return { nearBlackRatio: total > 0 ? count / total : 0, stddev: Math.sqrt(Math.max(0, variance)) }
   }
 
-  const edgeRatio = Math.max(
-    nearBlackRatio(0, 0, width, bandPx), // top
-    nearBlackRatio(0, Math.max(0, height - bandPx), width, bandPx), // bottom
-    nearBlackRatio(0, 0, bandPx, height), // left
-    nearBlackRatio(Math.max(0, width - bandPx), 0, bandPx, height) // right
-  )
-  if (edgeRatio < EDGE_NEAR_BLACK_RATIO) return false
+  const edges = [
+    sampleStats(0, 0, width, bandPx), // top
+    sampleStats(0, Math.max(0, height - bandPx), width, bandPx), // bottom
+    sampleStats(0, 0, bandPx, height), // left
+    sampleStats(Math.max(0, width - bandPx), 0, bandPx, height), // right
+  ]
+  const worstEdge = edges.reduce((a, b) => (b.nearBlackRatio > a.nearBlackRatio ? b : a))
+  if (worstEdge.nearBlackRatio < EDGE_NEAR_BLACK_RATIO) return false
+  if (worstEdge.stddev > EDGE_STDDEV_MAX) return false
 
   const centerW = Math.round(width * 0.4)
   const centerH = Math.round(height * 0.4)
-  const centerRatio = nearBlackRatio(
+  const center = sampleStats(
     Math.round((width - centerW) / 2),
     Math.round((height - centerH) / 2),
     centerW,
     centerH
   )
 
-  return edgeRatio - centerRatio >= CENTER_NEAR_BLACK_RATIO_GAP
+  return worstEdge.nearBlackRatio - center.nearBlackRatio >= CENTER_NEAR_BLACK_RATIO_GAP
 }
 
 /**

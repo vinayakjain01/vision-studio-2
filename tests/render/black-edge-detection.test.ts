@@ -69,4 +69,50 @@ describe('detectAnomalousBlackEdges', () => {
     })
     expect(detectAnomalousBlackEdges(canvas, 400, 500)).toBe(true)
   })
+
+  it('does NOT flag a real photo of a subject against a dark studio backdrop — the backdrop is near-black but has real texture, not a flat fill', () => {
+    // Production incident (2026-12-05): reproduced against a real uploaded
+    // photo — a model in a brightly sequined saree shot against black draped
+    // fabric filling the whole frame behind her. The backdrop's folds and
+    // highlights make it near-black at the edges (satisfying the ratio
+    // check) while the subject's bright outfit fills the centre (satisfying
+    // the gap check), exactly the same signature the detector was built to
+    // catch — except nothing here is broken. This is an extremely common
+    // fashion-photography composition, not a rare corner case, so the
+    // existing edges-vs-centre check alone false-positives on normal photos.
+    //
+    // The real distinguishing signal: a `fillRect()`-painted bug produces
+    // perfectly UNIFORM pixels (every one identical); photographed fabric,
+    // however dark, has real camera noise, lighting falloff and fold
+    // highlights — measurable per-pixel variance. Simulated here as noise
+    // uniform over 0-12 (stddev ~3.7, comfortably above EDGE_STDDEV_MAX's
+    // flat-fill ceiling of 3, and still near-black — matching the real
+    // photo's measured 6.5-14.7 stddev on the edges that triggered this).
+    const canvas = canvasOf(400, 500, ctx => {
+      const bandPx = Math.max(2, Math.round(Math.min(400, 500) * 0.02)) // matches EDGE_BAND_FRACTION
+      const image = ctx.createImageData(400, 500)
+      let seed = 42
+      const noise = () => {
+        // Deterministic pseudo-random, no test flakiness.
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        return seed % 13 // 0-12
+      }
+      for (let y = 0; y < 500; y++) {
+        for (let x = 0; x < 400; x++) {
+          const i = (y * 400 + x) * 4
+          const inEdgeBand = x < bandPx || x >= 400 - bandPx || y < bandPx || y >= 500 - bandPx
+          const v = inEdgeBand ? noise() : 200
+          image.data[i] = v
+          image.data[i + 1] = v
+          image.data[i + 2] = v
+          image.data[i + 3] = 255
+        }
+      }
+      ctx.putImageData(image, 0, 0)
+      // Bright subject in the centre, same as a real render.
+      ctx.fillStyle = '#cc8844'
+      ctx.fillRect(100, 100, 200, 300)
+    })
+    expect(detectAnomalousBlackEdges(canvas, 400, 500)).toBe(false)
+  })
 })
