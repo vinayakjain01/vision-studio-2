@@ -424,6 +424,41 @@ describe('solveFraming: enforceKeepInside scoped to the winning strategy', () =>
     // tight_crop's own placement, unaffected by keepInside (which it never requires).
     expect(result.crop).toEqual({ x: 40, y: 30, width: 720, height: 900 })
   })
+
+  it('still protects the template\'s full keepInside list when the winning strategy is anchor-based, not an anchor-free fallback', () => {
+    // Final-review finding (2026-12-10): the scoping above must not narrow
+    // keepInside to `requires` for EVERY winning strategy — only for an
+    // anchor-free fallback (`requires: []` AND `minConfidence: 0`, the
+    // chain's designated last resort). `full_body_editorial`'s own
+    // `keepInside: ['head_top', 'feet', 'knee_center', 'ankle_center']`
+    // deliberately protects `knee_center`/`ankle_center` even though
+    // `head_to_feet` itself only `requires`s `head_top/feet` (see
+    // `types.ts`'s comment on that preset's `keepInside`, issue 2) — a
+    // strategy that had to clear a real confidence bar to be selected never
+    // had this problem before Task 2, and must not lose it now.
+    //
+    // feet reads low-confidence (same "issue 12 follow-up" pattern already
+    // tested above) so head_to_feet wins via the ankle_center fallback in
+    // `hasAnchor`, but ankle_center's real position (2000) sits well below
+    // where head_to_feet's own head_top->feet span placement would end —
+    // exactly the case `knee_center`/`ankle_center` were added to catch.
+    const full_body = subject(
+      {
+        head_top: anchor(600, 100, 0.8, 'face_landmarks'),
+        feet: anchor(600, 1600, 0.32, 'person_mask'),
+        ankle_center: anchor(600, 2000, 0.57),
+        subject_center: anchor(600, 900, 0.9, 'person_mask'),
+      },
+      'full_body',
+      2200
+    )
+
+    const result = solveFraming(full_body, FRAMING_PRESETS.full_body_editorial.spec, CANVAS)
+
+    expect(result.strategyId).toBe('head_to_feet')
+    expect(result.violations.find(v => v.code === 'keep_inside_violated')).toBeDefined()
+    expect(result.crop.y + result.crop.height).toBeGreaterThanOrEqual(2000)
+  })
 })
 
 describe('FRAMING_PRESETS: subject_fit is a true as-shot, whole-photo fallback', () => {
@@ -438,20 +473,38 @@ describe('FRAMING_PRESETS: subject_fit is a true as-shot, whole-photo fallback',
     expect(result.strategyId).toBe('subject_fit')
     expect(result.crop).toEqual({ x: 0, y: 0, width: 1200, height: 1500 })
     expect(result.overflow).toEqual({ left: 0, top: 0, right: 0, bottom: 0 })
+    // Final-review finding (2026-12-10; Review Focus item 4): a photo already
+    // at the canvas's own aspect ratio must be a true no-op — no spurious
+    // "subject appears smaller than specified" warning from a detour through
+    // the upscale clamp and the shrink-to-fit path, neither of which this
+    // photo ever actually needed. (`anchor_missing`/`fallback_used` are
+    // expected here — head_to_feet is legitimately skipped first.)
+    const spuriousCodes: string[] = ['min_upscale_clamped', 'max_upscale_clamped', 'crop_shrunk_to_fit', 'crop_clamped_to_source']
+    expect(result.violations.filter(v => spuriousCodes.includes(v.code))).toEqual([])
   })
 
-  it('FRAMING_PRESETS.full_body_editorial\'s subject_fit shrinks to fit, not pads, when the photo is a different aspect ratio than the canvas', () => {
-    // A square 1500x1500 source against the 0.8-aspect CANVAS — the largest
-    // 0.8-ratio crop it can hold is the full width, reduced height.
-    const img = subject({ subject_center: anchor(750, 750, 0.8) }, 'full_body', 1500)
+  it('FRAMING_PRESETS.full_body_editorial\'s subject_fit fits to the canvas\'s aspect ratio without a spurious shrink warning, when the photo is a different aspect ratio than the canvas', () => {
+    // `subject()`'s image is always 1200 wide (only its height varies), so a
+    // genuinely square source — and a real aspect-ratio mismatch against the
+    // 0.8-aspect CANVAS — needs imageHeight 1200, not 1500 (1200x1500 is
+    // already 0.8, the same case the test above covers). The largest 0.8-ratio
+    // crop a 1200x1200 square can hold is the full height, reduced width.
+    const img = subject({ subject_center: anchor(600, 600, 0.8) }, 'full_body', 1200)
     const preset = clonePreset('full_body_editorial')
 
     const result = solveFraming(img, preset, CANVAS)
 
     expect(result.strategyId).toBe('subject_fit')
-    expect(result.crop.width).toBeLessThanOrEqual(1500)
-    expect(result.crop.height).toBeLessThanOrEqual(1500)
+    expect(result.crop).toEqual({ x: 120, y: 0, width: 960, height: 1200 })
     expect(result.overflow).toEqual({ left: 0, top: 0, right: 0, bottom: 0 })
-    expect(result.violations.some(v => v.code === 'crop_shrunk_to_fit')).toBe(true)
+    // Final-review finding (2026-12-10): this fit is computed directly, not
+    // reached by requesting an oversized crop and then shrinking it back down
+    // — so unlike the old path, it never claims the subject "appears smaller
+    // than specified" (there was never a specified size to miss). Letterboxing
+    // from a genuine aspect-ratio mismatch is the entire point of this
+    // fallback, not a warning-worthy shrink. (`anchor_missing`/`fallback_used`
+    // are expected here — head_to_feet is legitimately skipped first.)
+    const spuriousCodes: string[] = ['min_upscale_clamped', 'max_upscale_clamped', 'crop_shrunk_to_fit', 'crop_clamped_to_source']
+    expect(result.violations.filter(v => spuriousCodes.includes(v.code))).toEqual([])
   })
 })
