@@ -38,9 +38,13 @@ gap to notice.
   per the two prior investigations this session) should correctly take over for a
   genuine back-facing photo — verified end-to-end, not assumed.
 - The "Fit subject" fallback strategy (`subject_fit`, used in `full_body_editorial`,
-  `portrait_beauty`, `garment_focus`) zooms out to keep the whole intended crop inside
-  the real photo by default, instead of overflowing and relying on background fill to
-  paper over the gap.
+  `portrait_beauty`, `garment_focus`) shows the photo essentially as shot by default —
+  no subject-relative crop, no headspace alignment, zoomed out only as far as needed to
+  keep the whole original image inside the canvas — instead of overflowing and relying
+  on background fill to paper over the gap. This is a deliberate choice, not a
+  consolation prize: a true last-resort fallback should depend on nothing it can get
+  wrong (no face, no head, no subject-center anchor at all), not attempt a smarter crop
+  that can fail the same way the primary strategies just failed.
 
 ## Non-goals
 
@@ -84,11 +88,20 @@ gap to notice.
   `null` for a genuinely faceless subject, the existing downstream machinery should take
   over without further changes — this needs verifying against the real photo, not just
   assumed from reading the code.
-- `subject_fit`'s three preset instances (`src/framing/types.ts:308-316, 354-362,
-  401-409`) are otherwise fine; only their `overflow` field is misconfigured. Its own
-  neighboring doc comment (`types.ts:156-164`) already states shrink is the intended
-  default for this exact strategy — this is correcting a wiring gap, not relitigating a
-  design decision.
+- The exact mechanism for "whole photo, no crop" is already built and tested — not new
+  work. Commit `9cedb72` (2026-12-01) confirmed `resolveCropHeight`'s `subject` branch
+  floors its fraction at 0.01% (never literally 0, to avoid divide-by-zero), and that,
+  combined with `overflow: 'shrink'`, this already converges on "the largest crop of the
+  canvas's own aspect ratio that the source can hold" — the whole photo when the
+  source's aspect ratio matches the canvas's. `tests/framing/solver.test.ts`'s own
+  `'whole_photo'` fixture from that commit used `scale: { mode: 'subject', heightPct: 0 }`
+  together with `horizontal: null, vertical: null` (no anchor at all) and asserted the
+  crop resolves to the full source image with zero overflow. `subject_fit`'s three
+  preset instances just need the same three fields set to match: `scale.heightPct: 0`
+  (currently 88/80/90), `horizontal: null` (currently `{ anchor: 'subject_center',
+  targetPct: 50 }`), `overflow: 'shrink'` (currently unset, falls through to `'allow'`).
+  `vertical` is already `null` on all three instances today. No solver change is needed
+  for this part — it's a data change to three preset objects.
 
 ## Approaches considered (face-matching fix)
 
@@ -119,9 +132,10 @@ lower risk of rejecting a real match than C's all-or-nothing keypoint gate.
   `three_quarter` as today, just correctly classified and anchored (user's call,
   confirmed across this conversation).
 - Face-matching fix uses approaches A + B together (my call, reasoning above).
-- `subject_fit`'s `overflow` field is set to `'shrink'` on all three instances where it
-  appears, matching the pre-existing doc comment's stated intent (user's call, directly
-  requested).
+- `subject_fit` becomes a true "as-shot, whole photo" fallback: `scale.heightPct: 0`,
+  `horizontal: null`, `overflow: 'shrink'` on all three instances — no subject-relative
+  crop, no headspace alignment, no anchor dependency at all (user's call, directly
+  requested: "no need to match head space in this rule").
 - Scope is the pipeline fix only — re-rendering any already-generated creative is
   explicitly out of scope for this change (see Anti-goals).
 - The `subject_fit` overflow fix is forward-only: no migration of existing templates'
@@ -149,6 +163,14 @@ mid-implementation:
   outcome. This makes the `solver.ts` portion of the work a real (small-to-medium) fix,
   not a one-line `overflow` flip — flagging this so the size estimate below accounts for
   it honestly.
+  Narrowed since this was first flagged: `subject_fit` now requests `horizontal: null`
+  (no anchor at all), so whenever the source's aspect ratio matches the canvas's, the
+  crop resolves to the whole photo and every `keepInside` anchor is trivially inside by
+  definition — nothing to grow, nothing to conflict. The interaction above only still
+  arises when the photo's aspect ratio does NOT match the canvas's, so `shrink` is
+  forced to crop one dimension and leave real positioning room. Smaller surface than
+  originally flagged, but not zero — still worth the fix, just not necessarily the
+  largest line-item in the build.
 
 ## What's left to the builder
 
@@ -168,8 +190,11 @@ mid-implementation:
   is now null or correctly matched, `headVisible` and shot classification resolve as the
   existing back-facing branch intends, and the final `head_top` anchor (whichever path
   produces it) sits at a sane position and confidence.
-- Confirm the `subject_fit` shrink change is a no-op on photos that don't overflow, and
-  produces a `crop_shrunk_to_fit` warning (not a silent change) when it does engage.
+- Set `scale.heightPct: 0`, `horizontal: null`, `overflow: 'shrink'` on all three
+  `subject_fit` instances (`types.ts:308-316, 354-362, 401-409`) — `vertical` is already
+  `null`. Confirm this is a no-op on photos whose aspect ratio already matches the
+  canvas (the common case), and produces a `crop_shrunk_to_fit` warning (not a silent
+  change) whenever it actually has to crop one dimension down.
 - Standard TDD throughout: tests for the new face-matching checks (including a
   regression test shaped like the real failing case) and for the `subject_fit` overflow
   policy change, before implementation.
