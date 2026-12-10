@@ -22,7 +22,7 @@
  */
 
 import type * as ort from 'onnxruntime-node'
-import type { Box, DecodedImage, FaceDetection, FaceLandmarks, Point } from '@/vision/types'
+import type { Box, DecodedImage, FaceDetection, FaceLandmarks, Keypoint, Keypoints, Point } from '@/vision/types'
 import { FACE_INPUT_SIZE, SCRFD_STRIDES, SCRFD_ANCHORS_PER_LOCATION } from '@/vision/model-registry'
 import { letterboxToTensor, unletterboxPoint, clampBox, type Letterbox } from './preprocess'
 import { nonMaximumSuppression } from './postprocess'
@@ -228,7 +228,8 @@ function computeRoll(landmarks: FaceLandmarks): number {
  */
 export function selectPrimaryFace(
   faces: FaceDetection[],
-  personBox: Box | null
+  personBox: Box | null,
+  personKeypoints: Keypoints | null = null
 ): number | null {
   if (faces.length === 0) return null
   if (!personBox) {
@@ -266,6 +267,39 @@ export function selectPrimaryFace(
 
     // A face barely clipping the person box belongs to someone else.
     if (containment < 0.5) return
+
+    // Anatomical sanity checks (2026-12-10): containment alone can pass a bystander's
+    // face when the person's own box is unusually wide (e.g. a swirling skirt mid-
+    // motion) — see tests/vision/select-primary-face.test.ts for the real case this
+    // traces to. A head is always above the shoulder line and roughly centered on the
+    // body's own vertical axis; neither is implied by mere spatial containment.
+    const faceCenterY = (face.box.top + face.box.bottom) / 2
+    const faceCenterX = (face.box.left + face.box.right) / 2
+    const faceHeight = fh
+
+    const shoulderYs = [personKeypoints?.left_shoulder, personKeypoints?.right_shoulder]
+      .filter((k): k is Keypoint => !!k && k.visible)
+      .map(k => k.y)
+    if (shoulderYs.length > 0) {
+      const shoulderY = Math.min(...shoulderYs)
+      // Allow some tolerance for head tilt — the chin can dip slightly below the
+      // shoulder line without the face actually belonging to someone else.
+      if (faceCenterY > shoulderY + faceHeight * 0.15) return
+    }
+
+    const centerlineXs = [
+      personKeypoints?.left_shoulder,
+      personKeypoints?.right_shoulder,
+      personKeypoints?.left_hip,
+      personKeypoints?.right_hip,
+    ]
+      .filter((k): k is Keypoint => !!k && k.visible)
+      .map(k => k.x)
+    if (centerlineXs.length > 0) {
+      const bodyCenterX = centerlineXs.reduce((a, b) => a + b, 0) / centerlineXs.length
+      const personWidth = personBox.right - personBox.left
+      if (Math.abs(faceCenterX - bodyCenterX) > personWidth * 0.35) return
+    }
 
     // Among contained faces prefer the larger and more confident one — that is
     // the subject rather than a face in a background poster.
