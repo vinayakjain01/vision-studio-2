@@ -149,7 +149,7 @@ export class VisionEngine {
     const primaryPerson =
       primaryPersonIndex !== null ? raw.persons[primaryPersonIndex] : null
 
-    const primaryFaceIndex = selectPrimaryFace(raw.faces, primaryPerson?.box ?? null)
+    const primaryFaceIndex = selectPrimaryFace(raw.faces, primaryPerson?.box ?? null, primaryPerson?.keypoints ?? null)
     const primaryFace = primaryFaceIndex !== null ? raw.faces[primaryFaceIndex] : null
 
     // ── Mask geometry ─────────────────────────────────────────────────────

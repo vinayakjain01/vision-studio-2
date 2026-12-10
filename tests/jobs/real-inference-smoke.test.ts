@@ -6,6 +6,7 @@ import { putOriginal } from '@/storage/media-store'
 import { handleVisionJob, handleRenderJob, handleBackgroundFillJob } from '@/jobs/worker'
 import { images, products, imports, templates } from '@/db/repositories'
 import { createDefaultTemplate } from '@/templates/types'
+import { DEFAULT_CONSTRAINTS } from '@/framing/types'
 
 vi.mock('@/jobs/ai-extend-dispatcher', async importOriginal => {
   const actual = await importOriginal<typeof import('@/jobs/ai-extend-dispatcher')>()
@@ -95,6 +96,32 @@ describe('real-inference smoke test (two tenants, real vision engine, mocked AI 
 
       const aiExtendDoc = createDefaultTemplate('4:5')
       aiExtendDoc.background.mode = 'ai_extend'
+      // This synthetic photo has no detected person, so every subject-based
+      // strategy in the default preset falls through to `subject_fit` — which,
+      // since the Fit-subject redesign, uses `overflow: 'shrink'` and never
+      // produces overflow at all (it zooms out to stay inside the source
+      // instead). Replace the framing with the anchor-free `fixed` scale
+      // escape hatch at 1:1 (canvas 1080x1350, source 400x600, `overflow:
+      // 'allow'`) so this test still deterministically exercises the AI-Extend
+      // background-fill dependency path it's named for, independent of
+      // subject detection.
+      aiExtendDoc.framing = {
+        levelEyeLine: false,
+        constraints: { ...DEFAULT_CONSTRAINTS, overflow: 'allow' },
+        strategies: [
+          {
+            id: 'force_overflow_for_test',
+            label: 'Force overflow (test only)',
+            requires: [],
+            minConfidence: 0,
+            shotTypes: [],
+            vertical: null,
+            horizontal: null,
+            scale: { mode: 'fixed', sourcePerCanvasPixel: 1 },
+            overflow: 'allow',
+          },
+        ],
+      }
       const aiExtendTemplate = templates.create({ name: `${label} ai-extend template`, document: aiExtendDoc })
 
       return { tenant, ctx, image, product, template, aiExtendTemplate, sourceHash: hash }

@@ -116,6 +116,7 @@ export function solveFraming(
   const kept = enforceKeepInside(
     subject,
     constraints,
+    strategy,
     { x: cropX, y: cropY, width: cropWidth, height: cropHeight },
     canvas,
     violations
@@ -365,6 +366,22 @@ function resolveCropHeight(
     }
 
     case 'subject':
+      if (scale.heightPct <= 1) {
+        // Effectively "no anchor-based sizing at all" (Task 3, 2026-12-10):
+        // `subject_fit`'s as-shot, whole-photo fallback. Computed directly —
+        // the largest canvas-aspect-ratio crop the SOURCE IMAGE can hold —
+        // instead of requesting an enormous crop (subject height / 0.01) and
+        // routing it through the max/min-upscale clamp and then `shrink`'s
+        // "crop overflowed the source" path. That detour produced two
+        // spurious warnings ("subject appears smaller than specified") on
+        // every photo, even ones already at the canvas's own aspect ratio
+        // that were never actually being resized at all (final-review
+        // finding, 2026-12-10; the plan's Review Focus item 4). Uses the
+        // source image's own bounds, not `subjectBox`, since this fallback is
+        // explicitly anchor- and subject-position-independent.
+        const canvasAspect = canvas.width / canvas.height
+        return Math.min(subject.image.height, subject.image.width / canvasAspect)
+      }
       return subjectHeightFallback(subject, scale.heightPct)
 
     case 'fixed':
@@ -433,16 +450,42 @@ function resolveCropX(
 function enforceKeepInside(
   subject: FramingSubject,
   constraints: typeof DEFAULT_CONSTRAINTS,
+  strategy: FramingStrategy,
   crop: CropBox,
   canvas: Size,
   violations: ConstraintViolation[]
 ): CropBox {
-  if (constraints.keepInside.length === 0) return crop
+  // Scoped to anchors the winning strategy actually requires (2026-12-10),
+  // but ONLY for an anchor-free fallback — `requires: []` AND
+  // `minConfidence: 0`, the chain's designated last resort (e.g.
+  // `subject_fit`). The template's keepInside list is a union across every
+  // strategy in the chain, but only one strategy wins per image, and an
+  // anchor irrelevant to an anchor-free winner — e.g. a low-confidence
+  // head_top when a fallback that never needed it wins — must not silently
+  // shift or grow the crop away from that winner's own placement. See
+  // tests/framing/solver.test.ts's 'enforceKeepInside scoped to the winning
+  // strategy' describe block for the real shift this fixes.
+  //
+  // Any OTHER (anchor-based) winning strategy keeps the template's FULL
+  // keepInside list, exactly as before that fix: it already had to clear a
+  // real confidence bar to be selected, so an extra keepInside anchor it
+  // doesn't itself `require` (e.g. `knee_center`/`ankle_center` on
+  // `full_body_editorial`'s `head_to_feet` — see that preset's own comment,
+  // issue 2) was never the problem Task 2 existed to fix, and narrowing it
+  // down to `requires` regardless of strategy silently broke that existing,
+  // already-shipped protection (final-review finding, 2026-12-10).
+  const isAnchorFreeFallback = strategy.requires.length === 0 && strategy.minConfidence === 0
+  const relevantKeepInside = isAnchorFreeFallback
+    ? constraints.keepInside.filter(
+        name => strategy.requires.includes(name) || implicitAnchors(strategy).includes(name)
+      )
+    : constraints.keepInside
+  if (relevantKeepInside.length === 0) return crop
 
   const padY = (constraints.keepInsidePaddingPct / 100) * crop.height
   const padX = (constraints.keepInsidePaddingPct / 100) * crop.width
 
-  const points = constraints.keepInside
+  const points = relevantKeepInside
     .map(name => ({ name, anchor: subject.anchors[name] }))
     .filter(
       (entry): entry is { name: AnchorName; anchor: NonNullable<Anchors[AnchorName]> } =>
@@ -484,7 +527,7 @@ function enforceKeepInside(
       violations.push({
         code: 'keep_inside_violated',
         severity: 'warning',
-        message: `Zoomed out ${((scaleUp - 1) * 100).toFixed(0)}% so ${constraints.keepInside.join(', ')} stay in frame.`,
+        message: `Zoomed out ${((scaleUp - 1) * 100).toFixed(0)}% so ${relevantKeepInside.join(', ')} stay in frame.`,
         magnitude: scaleUp,
       })
       continue

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { solveFraming, isAnchorTrustworthy } from '@/framing/solver'
-import { FRAMING_PRESETS, DEFAULT_CONSTRAINTS, type FramingSubject, type FramingSpec } from '@/framing/types'
+import { FRAMING_PRESETS, DEFAULT_CONSTRAINTS, clonePreset, type FramingSubject, type FramingSpec } from '@/framing/types'
 import type { Anchor, Anchors } from '@/vision/types'
 
 function anchor(x: number, y: number, confidence = 0.8, source: Anchor['source'] = 'keypoints'): Anchor {
@@ -151,19 +151,35 @@ describe('solveFraming: a cropped head never gets forced into frame (issues 1/11
 
 /**
  * Phase 2/3 (docs/ISSUES.md issue 2 — "full-length pants become short
- * pants"): empirically disproves the originally-hypothesized mechanism
- * (an ANCHOR_FLOOR vs. strategy minConfidence gap on the `feet` anchor
- * itself) — enforceKeepInside already protects a low-confidence-but-
- * PRESENT `feet` anchor regardless of the winning strategy, confirmed
- * below. The real, confirmed gap: `ankle_center` is a SEPARATE anchor from
- * `feet` (src/vision/analysis/anchors.ts), classification already trusts
- * it alone to call a shot `full_body` (`anklesVisible` in shot-type.ts),
- * but the solver's `keepInside` list never named it — so a confident ankle
- * detection got silently cropped out whenever `feet` itself was weak or
- * entirely absent (no garment-parse/mask pixel reached the floor).
+ * pants"): originally confirmed that `enforceKeepInside` protects a
+ * low-confidence-but-PRESENT `feet`/`ankle_center` anchor when `head_to_feet`
+ * falls through to `subject_fit`, and that `ankle_center` needed adding to
+ * `keepInside` alongside `feet` for the same reason.
+ *
+ * Ruling (2026-12-10, Task 3 step 6): `subject_fit` no longer provides this
+ * protection, by design, not regression. The user's own direct request for
+ * this rule ("no need to match head space in this rule... the original image
+ * preserves as it is and just resized") was explicitly for a fallback with NO
+ * anchor-based cropping decisions at all, head OR feet — `subject_fit` now
+ * shows the photo as-shot, zoomed out only to fit the canvas's aspect ratio.
+ * `enforceKeepInside`'s step-4 adjustment is also structurally discarded once
+ * the `shrink` policy's step-5 reposition re-derives position purely from the
+ * strategy's own placement (`src/framing/solver.ts`'s `applyOverflowPolicy`)
+ * — true for ANY strategy pairing `shrink` with a populated `keepInside` list,
+ * not something Task 2's keepInside-scoping fix caused or could prevent.
+ *
+ * Verified against real solveFraming output before rewriting these: for a
+ * 1200x1800 source (aspect 0.667) against the 0.8-aspect CANVAS, subject_fit
+ * now shrinks to a centered 1200x1500 crop (y: 150-1650) — the second test's
+ * old `ankle_center` position (1650) happened to land exactly on that crop's
+ * new bottom edge, passing only by numeric coincidence, not real protection.
+ * Cost if this ruling is wrong: a photo whose own aspect ratio doesn't match
+ * the canvas can have subject_fit crop off real feet/ankles with no warning —
+ * accepted as the direct, intended cost of "no anchor-based protection" for
+ * this specific fallback, per the user's explicit request.
  */
-describe('solveFraming: a confident ankle is not cropped out when feet is weak/absent (issue 2)', () => {
-  it('a low-confidence-but-present feet anchor was ALREADY protected by enforceKeepInside before this fix — confirming the original hypothesis was wrong', () => {
+describe('solveFraming: subject_fit no longer protects feet/ankle anchors (issue 2 superseded by design)', () => {
+  it('does NOT extend the crop to include a low-confidence feet anchor once subject_fit wins — as-shot framing has no anchor-based protection', () => {
     const full_body = subject(
       {
         head_top: anchor(600, 100, 0.8, 'face_box'),
@@ -177,17 +193,19 @@ describe('solveFraming: a confident ankle is not cropped out when feet is weak/a
 
     const result = solveFraming(full_body, FRAMING_PRESETS.full_body_editorial.spec, CANVAS)
 
-    // head_to_feet correctly can't use this low-confidence `feet` as its own
-    // anchor, but keepInside still pulls the crop down to include it.
-    expect(result.crop.y + result.crop.height).toBeGreaterThanOrEqual(1790)
+    expect(result.strategyId).toBe('subject_fit')
+    // Mismatched aspect ratio (source 1200x1800, canvas 0.8) forces a crop
+    // shorter than the full 1800 source height — feet at y=1790 fall outside
+    // it, and that's the accepted, intended behavior now.
+    expect(result.crop.y + result.crop.height).toBeLessThan(1790)
   })
 
-  it('the REAL gap: a confident ankle_center is cropped out when feet is entirely absent — now fixed by adding ankle_center to keepInside', () => {
+  it('does NOT extend the crop to include a confident ankle_center anchor either, for the same reason', () => {
     const full_body = subject(
       {
         head_top: anchor(600, 100, 0.8, 'face_box'),
         knee_center: anchor(600, 1300, 0.6),
-        ankle_center: anchor(600, 1650, 0.3),
+        ankle_center: anchor(600, 1750, 0.3),
         // no `feet` anchor at all — e.g. garment parsing/mask never reached the floor.
       },
       'full_body',
@@ -196,8 +214,8 @@ describe('solveFraming: a confident ankle is not cropped out when feet is weak/a
 
     const result = solveFraming(full_body, FRAMING_PRESETS.full_body_editorial.spec, CANVAS)
 
-    const cropBottom = result.crop.y + result.crop.height
-    expect(cropBottom).toBeGreaterThanOrEqual(1650)
+    expect(result.strategyId).toBe('subject_fit')
+    expect(result.crop.y + result.crop.height).toBeLessThan(1750)
   })
 })
 
@@ -335,5 +353,158 @@ describe('solveFraming: "Subject fills" at 0% with "shrink" overflow', () => {
     const atOne = solveFraming(img, specAt(1), CANVAS)
 
     expect(atZero.crop).toEqual(atOne.crop)
+  })
+})
+
+/**
+ * Production incident (2026-12-10): `enforceKeepInside` enforced the
+ * template's full `keepInside` list regardless of which strategy actually
+ * won, using only `isAnchorTrustworthy` (no confidence floor). A strategy
+ * that fell back to `subject_fit` specifically BECAUSE its required anchors
+ * were too low-confidence could still have those same anchors drag the crop
+ * back open via `keepInside`, undoing the fallback's own placement.
+ */
+describe('solveFraming: enforceKeepInside scoped to the winning strategy', () => {
+  it('does not shift the crop to protect a keepInside anchor the winning strategy never required', () => {
+    // Ruling (2026-12-10, Task 2 step 2): the plan's own test for this used
+    // subject_fit (heightPct: 0) as the winning strategy — but that scale
+    // mode requests an enormous pre-shrink crop (the whole-photo mechanism
+    // from Task 3/commit 9cedb72), so ANY keepInside anchor within the source
+    // image already falls inside it trivially. That test passed even
+    // UNFIXED, proving nothing. Verified against real solveFraming output
+    // before writing this: a strategy producing a realistically-sized crop
+    // (span-based, not subject-based) is what actually exercises the bug —
+    // today's code SHIFTS the crop (not a keep_inside_violated GROW, which
+    // only fires when shifting alone can't satisfy both edges) to drag in an
+    // unrelated anchor, with no violation logged at all. Cost if this ruling
+    // is wrong: this specific test only covers the shift path, not the grow
+    // path — Task 2's own "full solver suite" step (Step 5) still covers
+    // grow scenarios via the existing preset tests.
+    const img = subject({
+      head_top: anchor(400, 1500, 0.1), // present, low-confidence, far outside the tight crop below
+      shoulder_center: anchor(400, 300, 0.8),
+      hip_center: anchor(400, 700, 0.8),
+      subject_center: anchor(400, 800, 0.8),
+    })
+
+    const spec: FramingSpec = {
+      strategies: [
+        {
+          id: 'never_eligible',
+          label: 'Never eligible',
+          requires: ['garment_top'], // never present in `img.anchors` above
+          minConfidence: 0,
+          shotTypes: [],
+          vertical: null,
+          horizontal: null,
+          scale: { mode: 'subject', heightPct: 88 },
+        },
+        {
+          id: 'tight_crop',
+          label: 'Tight crop',
+          requires: [],
+          minConfidence: 0,
+          shotTypes: [],
+          vertical: { anchor: 'shoulder_center', targetPct: 30 },
+          horizontal: { anchor: 'subject_center', targetPct: 50 },
+          scale: { mode: 'span', from: 'shoulder_center', to: 'hip_center', spanPct: 50 },
+        },
+      ],
+      constraints: {
+        ...DEFAULT_CONSTRAINTS,
+        overflow: 'allow',
+        keepInside: ['head_top'],
+      },
+      levelEyeLine: false,
+    }
+
+    const result = solveFraming(img, spec, CANVAS)
+
+    expect(result.strategyId).toBe('tight_crop')
+    // tight_crop's own placement, unaffected by keepInside (which it never requires).
+    expect(result.crop).toEqual({ x: 40, y: 30, width: 720, height: 900 })
+  })
+
+  it('still protects the template\'s full keepInside list when the winning strategy is anchor-based, not an anchor-free fallback', () => {
+    // Final-review finding (2026-12-10): the scoping above must not narrow
+    // keepInside to `requires` for EVERY winning strategy — only for an
+    // anchor-free fallback (`requires: []` AND `minConfidence: 0`, the
+    // chain's designated last resort). `full_body_editorial`'s own
+    // `keepInside: ['head_top', 'feet', 'knee_center', 'ankle_center']`
+    // deliberately protects `knee_center`/`ankle_center` even though
+    // `head_to_feet` itself only `requires`s `head_top/feet` (see
+    // `types.ts`'s comment on that preset's `keepInside`, issue 2) — a
+    // strategy that had to clear a real confidence bar to be selected never
+    // had this problem before Task 2, and must not lose it now.
+    //
+    // feet reads low-confidence (same "issue 12 follow-up" pattern already
+    // tested above) so head_to_feet wins via the ankle_center fallback in
+    // `hasAnchor`, but ankle_center's real position (2000) sits well below
+    // where head_to_feet's own head_top->feet span placement would end —
+    // exactly the case `knee_center`/`ankle_center` were added to catch.
+    const full_body = subject(
+      {
+        head_top: anchor(600, 100, 0.8, 'face_landmarks'),
+        feet: anchor(600, 1600, 0.32, 'person_mask'),
+        ankle_center: anchor(600, 2000, 0.57),
+        subject_center: anchor(600, 900, 0.9, 'person_mask'),
+      },
+      'full_body',
+      2200
+    )
+
+    const result = solveFraming(full_body, FRAMING_PRESETS.full_body_editorial.spec, CANVAS)
+
+    expect(result.strategyId).toBe('head_to_feet')
+    expect(result.violations.find(v => v.code === 'keep_inside_violated')).toBeDefined()
+    expect(result.crop.y + result.crop.height).toBeGreaterThanOrEqual(2000)
+  })
+})
+
+describe('FRAMING_PRESETS: subject_fit is a true as-shot, whole-photo fallback', () => {
+  it('FRAMING_PRESETS.full_body_editorial\'s subject_fit shows the whole photo with no crop when photo and canvas aspect ratios match', () => {
+    const img = subject({ subject_center: anchor(600, 750, 0.8) }, 'full_body', 1500)
+    // CANVAS (per this file's existing constant) is 1080x1350 — 0.8 aspect ratio.
+    // A 1200x1500 source is the same 0.8 ratio.
+    const preset = clonePreset('full_body_editorial')
+
+    const result = solveFraming(img, preset, CANVAS)
+
+    expect(result.strategyId).toBe('subject_fit')
+    expect(result.crop).toEqual({ x: 0, y: 0, width: 1200, height: 1500 })
+    expect(result.overflow).toEqual({ left: 0, top: 0, right: 0, bottom: 0 })
+    // Final-review finding (2026-12-10; Review Focus item 4): a photo already
+    // at the canvas's own aspect ratio must be a true no-op — no spurious
+    // "subject appears smaller than specified" warning from a detour through
+    // the upscale clamp and the shrink-to-fit path, neither of which this
+    // photo ever actually needed. (`anchor_missing`/`fallback_used` are
+    // expected here — head_to_feet is legitimately skipped first.)
+    const spuriousCodes: string[] = ['min_upscale_clamped', 'max_upscale_clamped', 'crop_shrunk_to_fit', 'crop_clamped_to_source']
+    expect(result.violations.filter(v => spuriousCodes.includes(v.code))).toEqual([])
+  })
+
+  it('FRAMING_PRESETS.full_body_editorial\'s subject_fit fits to the canvas\'s aspect ratio without a spurious shrink warning, when the photo is a different aspect ratio than the canvas', () => {
+    // `subject()`'s image is always 1200 wide (only its height varies), so a
+    // genuinely square source — and a real aspect-ratio mismatch against the
+    // 0.8-aspect CANVAS — needs imageHeight 1200, not 1500 (1200x1500 is
+    // already 0.8, the same case the test above covers). The largest 0.8-ratio
+    // crop a 1200x1200 square can hold is the full height, reduced width.
+    const img = subject({ subject_center: anchor(600, 600, 0.8) }, 'full_body', 1200)
+    const preset = clonePreset('full_body_editorial')
+
+    const result = solveFraming(img, preset, CANVAS)
+
+    expect(result.strategyId).toBe('subject_fit')
+    expect(result.crop).toEqual({ x: 120, y: 0, width: 960, height: 1200 })
+    expect(result.overflow).toEqual({ left: 0, top: 0, right: 0, bottom: 0 })
+    // Final-review finding (2026-12-10): this fit is computed directly, not
+    // reached by requesting an oversized crop and then shrinking it back down
+    // — so unlike the old path, it never claims the subject "appears smaller
+    // than specified" (there was never a specified size to miss). Letterboxing
+    // from a genuine aspect-ratio mismatch is the entire point of this
+    // fallback, not a warning-worthy shrink. (`anchor_missing`/`fallback_used`
+    // are expected here — head_to_feet is legitimately skipped first.)
+    const spuriousCodes: string[] = ['min_upscale_clamped', 'max_upscale_clamped', 'crop_shrunk_to_fit', 'crop_clamped_to_source']
+    expect(result.violations.filter(v => spuriousCodes.includes(v.code))).toEqual([])
   })
 })
