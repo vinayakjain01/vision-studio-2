@@ -116,6 +116,7 @@ export function solveFraming(
   const kept = enforceKeepInside(
     subject,
     constraints,
+    strategy,
     { x: cropX, y: cropY, width: cropWidth, height: cropHeight },
     canvas,
     violations
@@ -433,16 +434,26 @@ function resolveCropX(
 function enforceKeepInside(
   subject: FramingSubject,
   constraints: typeof DEFAULT_CONSTRAINTS,
+  strategy: FramingStrategy,
   crop: CropBox,
   canvas: Size,
   violations: ConstraintViolation[]
 ): CropBox {
-  if (constraints.keepInside.length === 0) return crop
+  // Scoped to anchors the winning strategy actually requires (2026-12-10):
+  // the template's keepInside list is a union across every strategy in the
+  // chain, but only one strategy wins per image. An anchor irrelevant to the
+  // winner — e.g. a low-confidence head_top when a fallback that never
+  // needed it wins — must not silently shift or grow the crop away from the
+  // winning strategy's own placement. See
+  // tests/framing/solver.test.ts's 'enforceKeepInside scoped to the winning
+  // strategy' describe block for the real shift this fixes.
+  const relevantKeepInside = constraints.keepInside.filter(name => strategy.requires.includes(name))
+  if (relevantKeepInside.length === 0) return crop
 
   const padY = (constraints.keepInsidePaddingPct / 100) * crop.height
   const padX = (constraints.keepInsidePaddingPct / 100) * crop.width
 
-  const points = constraints.keepInside
+  const points = relevantKeepInside
     .map(name => ({ name, anchor: subject.anchors[name] }))
     .filter(
       (entry): entry is { name: AnchorName; anchor: NonNullable<Anchors[AnchorName]> } =>
@@ -484,7 +495,7 @@ function enforceKeepInside(
       violations.push({
         code: 'keep_inside_violated',
         severity: 'warning',
-        message: `Zoomed out ${((scaleUp - 1) * 100).toFixed(0)}% so ${constraints.keepInside.join(', ')} stay in frame.`,
+        message: `Zoomed out ${((scaleUp - 1) * 100).toFixed(0)}% so ${relevantKeepInside.join(', ')} stay in frame.`,
         magnitude: scaleUp,
       })
       continue

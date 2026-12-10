@@ -337,3 +337,73 @@ describe('solveFraming: "Subject fills" at 0% with "shrink" overflow', () => {
     expect(atZero.crop).toEqual(atOne.crop)
   })
 })
+
+/**
+ * Production incident (2026-12-10): `enforceKeepInside` enforced the
+ * template's full `keepInside` list regardless of which strategy actually
+ * won, using only `isAnchorTrustworthy` (no confidence floor). A strategy
+ * that fell back to `subject_fit` specifically BECAUSE its required anchors
+ * were too low-confidence could still have those same anchors drag the crop
+ * back open via `keepInside`, undoing the fallback's own placement.
+ */
+describe('solveFraming: enforceKeepInside scoped to the winning strategy', () => {
+  it('does not shift the crop to protect a keepInside anchor the winning strategy never required', () => {
+    // Ruling (2026-12-10, Task 2 step 2): the plan's own test for this used
+    // subject_fit (heightPct: 0) as the winning strategy — but that scale
+    // mode requests an enormous pre-shrink crop (the whole-photo mechanism
+    // from Task 3/commit 9cedb72), so ANY keepInside anchor within the source
+    // image already falls inside it trivially. That test passed even
+    // UNFIXED, proving nothing. Verified against real solveFraming output
+    // before writing this: a strategy producing a realistically-sized crop
+    // (span-based, not subject-based) is what actually exercises the bug —
+    // today's code SHIFTS the crop (not a keep_inside_violated GROW, which
+    // only fires when shifting alone can't satisfy both edges) to drag in an
+    // unrelated anchor, with no violation logged at all. Cost if this ruling
+    // is wrong: this specific test only covers the shift path, not the grow
+    // path — Task 2's own "full solver suite" step (Step 5) still covers
+    // grow scenarios via the existing preset tests.
+    const img = subject({
+      head_top: anchor(400, 1500, 0.1), // present, low-confidence, far outside the tight crop below
+      shoulder_center: anchor(400, 300, 0.8),
+      hip_center: anchor(400, 700, 0.8),
+      subject_center: anchor(400, 800, 0.8),
+    })
+
+    const spec: FramingSpec = {
+      strategies: [
+        {
+          id: 'never_eligible',
+          label: 'Never eligible',
+          requires: ['garment_top'], // never present in `img.anchors` above
+          minConfidence: 0,
+          shotTypes: [],
+          vertical: null,
+          horizontal: null,
+          scale: { mode: 'subject', heightPct: 88 },
+        },
+        {
+          id: 'tight_crop',
+          label: 'Tight crop',
+          requires: [],
+          minConfidence: 0,
+          shotTypes: [],
+          vertical: { anchor: 'shoulder_center', targetPct: 30 },
+          horizontal: { anchor: 'subject_center', targetPct: 50 },
+          scale: { mode: 'span', from: 'shoulder_center', to: 'hip_center', spanPct: 50 },
+        },
+      ],
+      constraints: {
+        ...DEFAULT_CONSTRAINTS,
+        overflow: 'allow',
+        keepInside: ['head_top'],
+      },
+      levelEyeLine: false,
+    }
+
+    const result = solveFraming(img, spec, CANVAS)
+
+    expect(result.strategyId).toBe('tight_crop')
+    // tight_crop's own placement, unaffected by keepInside (which it never requires).
+    expect(result.crop).toEqual({ x: 40, y: 30, width: 720, height: 900 })
+  })
+})
