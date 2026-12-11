@@ -810,7 +810,12 @@ export function getPool(): WorkerPool {
  *
  * Idempotent and cheap once started, so route handlers can call it
  * unconditionally rather than tracking pool state themselves.
+ *
+ * No-ops when `config.jobs.inProcessPoolDisabled` — see that config field's
+ * doc comment for why a deployment with a dedicated standalone worker
+ * (`npm run worker`) needs the web process to never start its own pool.
  */
 export function ensurePoolRunning(): void {
+  if (config.jobs.inProcessPoolDisabled) return
   getPool().start()
 }

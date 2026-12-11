@@ -251,6 +251,22 @@ export const config = {
      */
     shutdownGraceMs: int(process.env.SHUTDOWN_GRACE_SECONDS, 30) * 1000,
     /**
+     * Production incident (2026-12-11): a deployment running the standalone
+     * worker (`npm run worker` / `src/jobs/runner.ts`) ALONGSIDE the web
+     * process found both independently running a full in-process pool against
+     * the same queue — `ensurePoolRunning()` (pool.ts) is called from several
+     * web-process code paths (instrumentation.ts's boot-resume, every
+     * enqueueing route/service) specifically BECAUSE the pool is meant to run
+     * there when there is no dedicated worker. Safe (claiming is a conditional
+     * UPDATE, see queue.claim()'s own doc comment) but not resource-aware: it
+     * silently doubles every worker kind's real concurrency and, with it, real
+     * CPU/memory pressure — confirmed in production via literal duplicate
+     * `vision-0`/`render-0`/`bgfill-0`/`bgfill-1` OS processes, one set per
+     * pool. Set when a dedicated worker process already owns the queue, so the
+     * web process's own `ensurePoolRunning()` calls become a no-op.
+     */
+    inProcessPoolDisabled: process.env.DISABLE_INPROCESS_POOL === '1',
+    /**
      * P6: below this much free space on the DATA VOLUME, new uploads are
      * refused outright with a clear error, before writing a single byte —
      * a full disk mid-write corrupts nothing (writes are atomic renames,

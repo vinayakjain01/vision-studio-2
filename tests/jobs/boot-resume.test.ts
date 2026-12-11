@@ -4,9 +4,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { createTestTenant } from '../helpers/tenancy-fixture'
 import { runWithTenant } from '@/tenancy/context'
 import * as queue from '@/jobs/queue'
-import { getPool } from '@/jobs/pool'
+import { getPool, ensurePoolRunning } from '@/jobs/pool'
 import { getControlDb } from '@/db/client'
 import { migrateControl } from '@/db/migrate'
+import { config } from '@/config'
 
 /**
  * Production incident (2026-12-02): `instrumentation.ts` sat at the project
@@ -101,5 +102,59 @@ describe('register() resumes the pool at boot if work is already queued', () => 
     await register()
 
     expect(getPool().isRunning()).toBe(false)
+  })
+
+  /**
+   * Production incident (2026-12-11): the web process's own `ensurePoolRunning()`
+   * calls (this one via `register()`'s boot-resume path, but the same applies to
+   * every enqueueing route/service) ran a FULL second pool alongside a dedicated
+   * standalone worker process already consuming the same queue — doubling every
+   * worker kind's real concurrency. `config.jobs.inProcessPoolDisabled` lets a
+   * deployment with a dedicated worker opt the web process out entirely.
+   */
+  it('does not start the pool even with pending work, when inProcessPoolDisabled is set — a dedicated worker owns the queue instead', async () => {
+    const tenant = createTestTenant('BootResumeDisabledPool')
+    await runWithTenant({ tenantId: tenant.tenantId, userId: tenant.userId, role: 'owner' }, async () => {
+      queue.enqueue(tenant.tenantId, [{ kind: 'vision', payload: { action: 'noop' } as any }])
+    })
+
+    const original = config.jobs.inProcessPoolDisabled
+    ;(config.jobs as { inProcessPoolDisabled: boolean }).inProcessPoolDisabled = true
+    try {
+      const { register } = await import('../../src/instrumentation')
+      await register()
+
+      expect(getPool().isRunning()).toBe(false)
+    } finally {
+      ;(config.jobs as { inProcessPoolDisabled: boolean }).inProcessPoolDisabled = original
+    }
+  })
+})
+
+describe('ensurePoolRunning: respects inProcessPoolDisabled', () => {
+  afterEach(async () => {
+    await getPool().stop()
+  })
+
+  it('is a no-op when inProcessPoolDisabled is set', () => {
+    const original = config.jobs.inProcessPoolDisabled
+    ;(config.jobs as { inProcessPoolDisabled: boolean }).inProcessPoolDisabled = true
+    try {
+      ensurePoolRunning()
+      expect(getPool().isRunning()).toBe(false)
+    } finally {
+      ;(config.jobs as { inProcessPoolDisabled: boolean }).inProcessPoolDisabled = original
+    }
+  })
+
+  it('starts the pool normally when inProcessPoolDisabled is not set', () => {
+    const original = config.jobs.inProcessPoolDisabled
+    ;(config.jobs as { inProcessPoolDisabled: boolean }).inProcessPoolDisabled = false
+    try {
+      ensurePoolRunning()
+      expect(getPool().isRunning()).toBe(true)
+    } finally {
+      ;(config.jobs as { inProcessPoolDisabled: boolean }).inProcessPoolDisabled = original
+    }
   })
 })
