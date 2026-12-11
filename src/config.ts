@@ -137,6 +137,28 @@ function defaultConcurrency(): { vision: number; render: number; ortThreads: num
   return { vision, render: 1, ortThreads }
 }
 
+/**
+ * The watchdog's `background_fill` threshold must outlive `dispatchGenerativeFill`'s
+ * (src/jobs/ai-extend-dispatcher.ts) own worst case, not just one Cloudinary call: up
+ * to `AI_EXTEND_MAX_ATTEMPTS` attempts, each preceded by up to a 30s token-bucket wait
+ * (`awaitToken`) and bounded by `CLOUDINARY_TIMEOUT_MS`, with up to `AI_EXTEND_MAX_BACKOFF_MS`
+ * backoff between attempts.
+ *
+ * Confirmed in production (2026-12-11): the previous default (`CLOUDINARY_TIMEOUT_MS +
+ * 60s`, sized for exactly one call) let the watchdog SIGKILL a worker mid-retry on the
+ * first transient Cloudinary hiccup — a hard kill bypasses `dispatchGenerativeFill`'s
+ * `finally { releaseSlots() }` entirely, so `ai_extend_global_state.in_flight` leaked by
+ * one on every occurrence, with no Cloudinary-level error ever logged (the kill happens
+ * mid-call, not as a thrown error) and the counter never coming back down on its own.
+ */
+function defaultBackgroundFillMaxRuntimeMs(): number {
+  const cloudinaryTimeoutMs = int(process.env.CLOUDINARY_TIMEOUT_MS, 180_000)
+  const maxAttempts = int(process.env.AI_EXTEND_MAX_ATTEMPTS, 3)
+  const maxBackoffMs = int(process.env.AI_EXTEND_MAX_BACKOFF_MS, 30_000)
+  const tokenWaitMs = 30_000
+  return maxAttempts * (tokenWaitMs + cloudinaryTimeoutMs) + (maxAttempts - 1) * maxBackoffMs + 60_000
+}
+
 const defaults = defaultConcurrency()
 
 export const config = {
@@ -245,17 +267,14 @@ export const config = {
      * dependency pattern never holds 'running' status while waiting, see
      * BackgroundNotReadyError). The pool kills and respawns the worker
      * holding it and counts a failed attempt — see WorkerPool's watchdog
-     * sweep in src/jobs/pool.ts. `background_fill` gets the remote API's own
-     * timeout plus a margin, since that call can legitimately run for most
-     * of CLOUDINARY_TIMEOUT_MS.
+     * sweep in src/jobs/pool.ts. `background_fill` gets the dispatcher's own
+     * FULL retry budget plus a margin — see `defaultBackgroundFillMaxRuntimeMs`'s
+     * doc comment for why one call's timeout alone is not enough.
      */
     maxRuntimeMs: {
       vision: int(process.env.JOB_MAX_RUNTIME_VISION_MS, 60_000),
       render: int(process.env.JOB_MAX_RUNTIME_RENDER_MS, 90_000),
-      background_fill: int(
-        process.env.JOB_MAX_RUNTIME_BACKGROUND_FILL_MS,
-        int(process.env.CLOUDINARY_TIMEOUT_MS, 180_000) + 60_000
-      ),
+      background_fill: int(process.env.JOB_MAX_RUNTIME_BACKGROUND_FILL_MS, defaultBackgroundFillMaxRuntimeMs()),
     } as Record<'vision' | 'render' | 'background_fill', number>,
     /**
      * Phase 1.5 (docs/ISSUES.md issue 10): pool-level stall detection —

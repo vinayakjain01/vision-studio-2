@@ -306,3 +306,31 @@ describe('reconcileAiExtendConcurrency', () => {
     expect(() => reconcileAiExtendConcurrency()).not.toThrow()
   })
 })
+
+/**
+ * Production incident (2026-12-11): `config.jobs.maxRuntimeMs.background_fill`
+ * (the pool's per-job watchdog — see src/jobs/pool.ts's `checkWatchdog`) was sized
+ * for ONE Cloudinary call (`CLOUDINARY_TIMEOUT_MS + 60s`), not for
+ * `dispatchGenerativeFill`'s own retry loop (up to `maxAttempts` calls, each
+ * preceded by up to a 30s token-bucket wait and bounded by `requestTimeoutMs`, with
+ * up to `maxBackoffMs` backoff between attempts). Any transient Cloudinary hiccup
+ * on a retried attempt pushed real elapsed time past the watchdog's threshold, so
+ * the pool SIGKILLed the worker mid-retry — bypassing `dispatchGenerativeFill`'s
+ * `finally { releaseSlots() }` entirely and leaking an AI-Extend concurrency slot
+ * every time. Confirmed in production: `ai_extend_global_state.in_flight` climbing
+ * without bound, every background_fill job permanently rejected as "at capacity"
+ * once it exceeded the real concurrency cap, with no Cloudinary-level error ever
+ * logged (the kill happens mid-call, not as a thrown JS error).
+ */
+describe('config: background_fill watchdog threshold vs the dispatcher\'s own retry budget', () => {
+  it('always outlives the dispatcher\'s worst-case retry duration, not just one Cloudinary call', () => {
+    const { maxAttempts, maxBackoffMs } = config.aiExtendDispatcher
+    const { requestTimeoutMs } = config.cloudinary
+    const tokenWaitMs = 30_000 // ai-extend-dispatcher.ts's awaitToken bound, per attempt
+
+    const dispatcherWorstCaseMs =
+      maxAttempts * (tokenWaitMs + requestTimeoutMs) + (maxAttempts - 1) * maxBackoffMs
+
+    expect(config.jobs.maxRuntimeMs.background_fill).toBeGreaterThan(dispatcherWorstCaseMs)
+  })
+})
