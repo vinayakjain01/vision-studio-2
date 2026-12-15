@@ -42,6 +42,7 @@ import {
 } from '@/storage/media-store'
 import * as queue from '@/jobs/queue'
 import { currentTenant } from '@/tenancy/context'
+import { config } from '@/config'
 
 export interface DeleteResult {
   /** Rows removed, by kind. */
@@ -277,6 +278,19 @@ export interface SweepResult {
 }
 
 /**
+ * True when `key` was written within the last `orphanSweepGraceMs` — young
+ * enough that it might be mid-import (its owning row not committed yet when
+ * the reference snapshot below was taken), not actually orphaned. Treats a
+ * file that vanished between the snapshot and this stat as not-young (`false`),
+ * so a genuinely racing delete elsewhere doesn't also block this sweep.
+ */
+async function isTooYoungToSweep(root: 'originals' | 'derived' | 'creatives', key: string): Promise<boolean> {
+  const stat = await statMedia(root, key)
+  if (!stat) return false
+  return Date.now() - stat.mtimeMs < config.jobs.orphanSweepGraceMs
+}
+
+/**
  * Delete media files that no database row references.
  *
  * Files and rows can drift apart: an import interrupted mid-batch, a render that
@@ -287,6 +301,15 @@ export interface SweepResult {
  * Direction matters — this deletes files with no row, never rows with no file.
  * A missing file is a fixable problem (re-analyse, re-render); a deleted row is
  * lost information.
+ *
+ * Production incident (2026-12-14): the reference snapshot below is taken
+ * ONCE, then the walk below it can run for minutes against a large media
+ * tree — a still-in-progress import writes new files and commits their rows
+ * throughout that same window, so a file written after the snapshot but
+ * walked before its row landed used to read as orphaned and get deleted (67
+ * real, just-uploaded originals lost in one sweep, tenant "shashank"). Any
+ * file younger than `orphanSweepGraceMs` is skipped outright regardless of
+ * the snapshot — see that config field's doc comment.
  */
 export async function sweepOrphanedMedia(): Promise<SweepResult> {
   const result: SweepResult = {
@@ -305,12 +328,14 @@ export async function sweepOrphanedMedia(): Promise<SweepResult> {
 
   for (const key of await listMediaKeys('creatives')) {
     if (creativeKeys.has(key)) continue
+    if (await isTooYoungToSweep('creatives', key)) continue
     result.freedBytes += await removeFile('creatives', key).catch(() => 0)
     result.orphanedCreatives++
   }
 
   for (const key of await listMediaKeys('originals')) {
     if (originalKeys.has(key)) continue
+    if (await isTooYoungToSweep('originals', key)) continue
     result.freedBytes += await removeFile('originals', key).catch(() => 0)
     result.orphanedOriginals++
   }
@@ -319,6 +344,7 @@ export async function sweepOrphanedMedia(): Promise<SweepResult> {
   for (const key of await listMediaKeys('derived')) {
     const hash = key.split('/')[2]
     if (hash && liveHashes.has(hash)) continue
+    if (await isTooYoungToSweep('derived', key)) continue
     result.freedBytes += await removeFile('derived', key).catch(() => 0)
     result.orphanedDerived++
   }

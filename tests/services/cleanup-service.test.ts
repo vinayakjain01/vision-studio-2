@@ -1,3 +1,5 @@
+import fs from 'fs'
+import path from 'path'
 import { describe, it, expect, beforeEach } from 'vitest'
 import { createTestTenant } from '../helpers/tenancy-fixture'
 import { runWithTenant } from '@/tenancy/context'
@@ -5,7 +7,8 @@ import { imports, products, images } from '@/db/repositories'
 import { getControlDb } from '@/db/client'
 import { migrateControl } from '@/db/migrate'
 import * as queue from '@/jobs/queue'
-import { deleteProduct, deleteImport } from '@/services/cleanup-service'
+import { deleteProduct, deleteImport, sweepOrphanedMedia } from '@/services/cleanup-service'
+import { resolvePath } from '@/storage/media-store'
 
 /**
  * Phase 1.5 (docs/ISSUES.md issue 10's bonus finding): deleting a product or
@@ -155,5 +158,49 @@ describe('cleanup-service: deleting a product/import cancels its images\' queued
     )
 
     expect(queue.get(tenantB.tenantId, bIds[0])).not.toBeNull()
+  })
+})
+
+/**
+ * Production incident (2026-12-14, tenant "shashank", ~10,065-image import):
+ * `sweepOrphanedMedia` takes its reference snapshot once, then walks the
+ * whole media tree — for a large catalog, long enough that a still-in-
+ * progress import can write a new original file and commit its row AFTER
+ * the snapshot but BEFORE the walk reaches that file, reading it as orphaned
+ * and deleting it. 67 real, just-uploaded originals were lost this way in
+ * one sweep. No test ever exercised this race, since nothing wrote a file
+ * directly to disk without a matching row and checked what the sweep did
+ * with it — this is that missing coverage.
+ */
+describe('cleanup-service: sweepOrphanedMedia does not delete a file younger than the grace period', () => {
+  beforeEach(() => {
+    migrateControl(getControlDb())
+  })
+
+  it('skips a freshly-written orphan candidate, but still sweeps a genuinely old one', async () => {
+    const tenant = createTestTenant('OrphanSweepGrace')
+    const ctx = { tenantId: tenant.tenantId, userId: tenant.userId, role: 'owner' as const }
+
+    const { oldPath, freshPath } = await runWithTenant(ctx, () => {
+      const oldKey = 'aa/aa/orphan-old-unreferenced-hash.jpg'
+      const freshKey = 'bb/bb/orphan-fresh-unreferenced-hash.jpg'
+      const oldPath = resolvePath('originals', oldKey)
+      const freshPath = resolvePath('originals', freshKey)
+      fs.mkdirSync(path.dirname(oldPath), { recursive: true })
+      fs.mkdirSync(path.dirname(freshPath), { recursive: true })
+      fs.writeFileSync(oldPath, 'genuinely orphaned, written long ago')
+      fs.writeFileSync(freshPath, 'mid-import: row not committed yet')
+      // Old enough that no reasonable grace period would protect it.
+      const longAgo = new Date(Date.now() - 10 * 60 * 60 * 1000)
+      fs.utimesSync(oldPath, longAgo, longAgo)
+      // freshPath keeps its just-written (now) mtime.
+      return { oldPath, freshPath }
+    })
+
+    const result = await runWithTenant(ctx, () => sweepOrphanedMedia())
+
+    expect(result.orphanedOriginals).toBe(1)
+    expect(fs.existsSync(oldPath)).toBe(false)
+    expect(fs.existsSync(freshPath)).toBe(true)
   })
 })

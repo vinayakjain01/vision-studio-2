@@ -231,6 +231,22 @@ export const config = {
      */
     maintenanceSweepIntervalMs: int(process.env.JOB_MAINTENANCE_SWEEP_INTERVAL_MS, 30 * 60 * 1000),
     /**
+     * Production incident (2026-12-14, tenant "shashank", ~10,065-image import):
+     * `sweepOrphanedMedia` (cleanup-service.ts) takes its "which files are still
+     * referenced" snapshot ONCE at the start, then walks the whole media tree —
+     * for a large catalog, a walk that can itself take minutes. A sufficiently
+     * large, still-in-progress import writes new original files and commits
+     * their DB rows throughout that same window; any file written after the
+     * snapshot but reached by the walk before its row exists reads as
+     * "orphaned" and gets deleted — 67 confirmed real, just-uploaded originals
+     * lost this way in one sweep. A file younger than this grace period is
+     * skipped outright, snapshot result or not: it is either mid-import (the
+     * next sweep, `maintenanceSweepIntervalMs` later, will have a fresh
+     * snapshot that includes it) or genuinely orphaned and merely young, in
+     * which case waiting one more cycle to delete it costs nothing.
+     */
+    orphanSweepGraceMs: int(process.env.JOB_ORPHAN_SWEEP_GRACE_MS, 30 * 60 * 1000),
+    /**
      * A tmp/ upload fragment older than this is presumed abandoned — its
      * owning request crashed, was killed, or the client disconnected before
      * the route's own `cleanupAll()` ran — and is removed by the same
