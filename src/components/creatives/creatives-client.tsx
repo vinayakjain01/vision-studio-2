@@ -51,6 +51,23 @@ export function CreativesClient() {
   const { data: importsData } = useSWR<{ imports: ImportRecord[] }>('/api/imports', fetcher)
   const imports = importsData?.imports ?? []
 
+  // With exactly one master folder, pick it by default rather than leaving
+  // the download on the flat/template-grouped layout — the whole point of a
+  // single master folder is that there's no real ambiguity to ask about, so
+  // the catalog-layout download (original filenames, original sub-folders;
+  // see the `?importId=` mode in the download route) should already be
+  // what "Download all" does. `autoSelected` guards this to fire once: a
+  // user who deliberately switches back to "All master folders" afterwards
+  // must not be overridden back.
+  const autoSelected = React.useRef(false)
+  React.useEffect(() => {
+    if (autoSelected.current) return
+    if (imports.length === 1 && importId === '') {
+      autoSelected.current = true
+      setImportId(imports[0].id)
+    }
+  }, [imports, importId])
+
   // A master folder selected: every creative in it, grouped by sub-folder
   // below — no offset paging, the whole point is seeing (and downloading)
   // the complete folder. No folder selected: the existing flat, paginated
@@ -127,7 +144,7 @@ export function CreativesClient() {
             ]}
           />
 
-          {imports.length >= 2 && (
+          {imports.length >= 1 && (
             <Select
               aria-label="Master folder"
               value={importId}
