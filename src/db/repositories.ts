@@ -381,10 +381,16 @@ export const images = {
     return row ? toImage(row) : null
   },
 
-  findByProductAndHash(productId: string, sourceHash: string): ImageRecord | null {
+  /**
+   * A true re-run of the same upload: same bytes AND the same name/path
+   * within the product. Same bytes under a different name/path is a
+   * distinct, deliberately-named image, so it is intentionally NOT matched
+   * here (see schema.sql's idx_images_product_hash_path comment).
+   */
+  findByProductHashAndPath(productId: string, sourceHash: string, relativePath: string): ImageRecord | null {
     const row = getDb()
-      .prepare('SELECT * FROM images WHERE product_id = ? AND source_hash = ?')
-      .get(productId, sourceHash)
+      .prepare('SELECT * FROM images WHERE product_id = ? AND source_hash = ? AND relative_path = ?')
+      .get(productId, sourceHash, relativePath)
     return row ? toImage(row) : null
   },
 

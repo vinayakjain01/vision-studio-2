@@ -225,8 +225,10 @@ async function ingestOne(
 
   const sourceHash = file.sourceHash
 
-  // Same bytes already attached to this product — a re-run of the same upload.
-  const existing = images.findByProductAndHash(product.id, sourceHash)
+  // Same bytes under the same name/path already attached to this product —
+  // a re-run of the same upload. Same bytes under a DIFFERENT name/path are
+  // imported as their own image below; see findByProductHashAndPath's comment.
+  const existing = images.findByProductHashAndPath(product.id, sourceHash, relativePath)
   if (existing) {
     // Never moved into content-addressed storage — nothing else will clean
     // this up, since the caller's try/catch only covers a throw, not this

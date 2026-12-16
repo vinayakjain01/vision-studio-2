@@ -114,8 +114,12 @@ CREATE INDEX IF NOT EXISTS idx_images_hash    ON images (source_hash);
 CREATE INDEX IF NOT EXISTS idx_images_status  ON images (vision_status);
 CREATE INDEX IF NOT EXISTS idx_images_import  ON images (import_id);
 
--- Same bytes must not be imported twice into the same product.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_images_product_hash ON images (product_id, source_hash);
+-- The same file (same name/path AND same bytes) must not be imported twice
+-- into the same product — that's a re-run of the same upload. Same bytes
+-- under a DIFFERENT name/path is a distinct image and gets its own row;
+-- source-identical photos that were deliberately exported under multiple
+-- product names are real data, not an accidental re-upload.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_images_product_hash_path ON images (product_id, source_hash, relative_path);
 
 -- ── Vision analyses ──────────────────────────────────────────────────────────
 -- The reusable output of the Vision Engine. Keyed by (source_hash,
