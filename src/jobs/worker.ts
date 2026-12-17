@@ -15,6 +15,7 @@ import {
   computeAiExtendPlan,
   hasOverflow,
   isGarmentOnlyOverflow,
+  isUnsafeHeadlessTopOverflow,
   aiExtendCacheKind,
 } from '@/render/compositor'
 import { looksLikeCompleteJpeg, buildFillPrompt } from '@/services/cloudinary-service'
@@ -283,8 +284,10 @@ export async function handleRenderJob(
   // Phase 2/3 (docs/ISSUES.md issue 7 — "hanger tilted or line above it in
   // no-model shots"): see `resolveEffectiveBackground`'s own doc comment.
   // Everything below reads `effectiveBackground`, never the template's own
-  // `background`, directly.
-  const effectiveBackground = resolveEffectiveBackground(
+  // `background`, directly. Mutable: `isUnsafeHeadlessTopOverflow` below can
+  // downgrade it further once the actual padding is known, which
+  // `resolveEffectiveBackground` cannot — it runs before framing is solved.
+  let effectiveBackground = resolveEffectiveBackground(
     template.document.background,
     metadata?.shot.type
   )
@@ -299,7 +302,14 @@ export async function handleRenderJob(
   let precomputedBackground: Buffer | null = null
   if (effectiveBackground.mode === 'ai_extend') {
     const { overflow, edgeContent, groundFeet } = await computeAiExtendPlan(source, metadata, template.document)
-    if (hasOverflow(overflow)) {
+    if (isUnsafeHeadlessTopOverflow(overflow, metadata)) {
+      // See `isUnsafeHeadlessTopOverflow`'s own doc comment: padding above a
+      // photo with no head in frame risks Cloudinary inventing one. Downgrade
+      // for this render the same way `resolveEffectiveBackground` downgrades
+      // a shot type it rules out entirely — just decided later, once the
+      // padding itself (not only the shot type) is known.
+      effectiveBackground = { ...effectiveBackground, mode: 'edge_extend' }
+    } else if (hasOverflow(overflow)) {
       // User decision (2026-10-23): use the real generative fill here too,
       // not the deterministic edge_extend fallback — explicitly authorized
       // spending a Cloudinary credit for the better pattern/embroidery/drape
@@ -519,6 +529,14 @@ export async function handleBackgroundFillJob(
   const target = await buildAiExtendTarget(source, metadata, template.document)
   if (!target) {
     return { skipped: true, reason: 'no overflow to fill' }
+  }
+
+  // See `isUnsafeHeadlessTopOverflow`'s own doc comment: padding above a
+  // photo with no head in frame risks inventing one, regardless of shot
+  // type. Checked here too, same reasoning as the `eligibleForAiExtend` gate
+  // above — this job can run independently and first.
+  if (isUnsafeHeadlessTopOverflow(target.overflow, metadata)) {
+    return { skipped: true, reason: 'top padding has no head in frame to extend safely' }
   }
 
   // Same composition `handleRenderJob`'s cache lookup uses — see

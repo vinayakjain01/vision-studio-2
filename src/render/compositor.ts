@@ -825,6 +825,43 @@ export function isGarmentOnlyOverflow(overflow: FramingResult['overflow'], edgeC
 }
 
 /**
+ * True when the TOP edge needs padding on a photo with no head in frame at
+ * all (`ShotSignals.headVisible`, the same evidence `classifyShot` itself
+ * uses — not the shot type, which is a label derived from it one step
+ * removed). User-reported (2026-12-17, real photo: a neckline-down crop,
+ * head cropped off by the top of the shot, classified `product_only`):
+ * padding requested above the subject's visible neck, and Cloudinary
+ * generated a complete, photorealistic face and head that were never in the
+ * source photo.
+ *
+ * `isGarmentOnlyOverflow` does not catch this. That check asks what BORDERS
+ * the overflow — garment, skin, or background — and a neckline crop's top
+ * edge classifies `skin` (per `boundary-classify.ts`'s own doc comment, a
+ * neckline sliver is exactly what the skin/person matte also catches) or
+ * even `background` above a shoulder, neither of which is `garment`. Both
+ * sit directly above where a head would have to be invented from nothing;
+ * what borders the edge does not change that.
+ *
+ * Deliberately NOT the same tradeoff as `isGarmentOnlyOverflow`'s own
+ * resolution: the 2026-10-23 decision there chose generative fill's better
+ * pattern match over `edge_extend`'s guaranteed-safe stretch, because the
+ * worst case of being wrong is a mismatched hem. The worst case of being
+ * wrong here is a fabricated human face standing in for a real person who
+ * was never photographed that way — not a quality tradeoff worth the same
+ * bet. `edge_extend` is used instead, unconditionally, because it is the one
+ * mode that can give the "never" this requires: it only ever repeats pixels
+ * that already exist in the source photo, so it cannot invent a head even
+ * when asked to pad above one that isn't there.
+ */
+export function isUnsafeHeadlessTopOverflow(
+  overflow: FramingResult['overflow'],
+  vision: VisionMetadata | null
+): boolean {
+  if (overflow.top <= 0.5) return false
+  return vision?.shot.signals.headVisible === false
+}
+
+/**
  * Reads the garment and person masks the vision engine already persisted for
  * this photo (see `boundary-classify.ts` for why these two, and not a new
  * detector) and classifies what touches each padding edge.
