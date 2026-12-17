@@ -20,8 +20,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import useSWR from 'swr'
 import { toast } from 'sonner'
-import { ChevronDown, ChevronRight, Download, Loader2, Play, Wand2 } from 'lucide-react'
-import { fetcher, postJson } from '@/lib/api'
+import { Ban, ChevronDown, ChevronRight, Download, Loader2, Play, Wand2 } from 'lucide-react'
+import { fetcher, patchJson, postJson } from '@/lib/api'
 import { jitterMs } from '@/lib/polling'
 import { DeleteButton } from '@/components/ui/delete-button'
 import {
@@ -72,6 +72,20 @@ export function GenerateClient() {
   const [plan, setPlan] = React.useState<BatchPlan | null>(null)
   const [planning, setPlanning] = React.useState(false)
   const [starting, setStarting] = React.useState(false)
+  const [stoppingId, setStoppingId] = React.useState<string | null>(null)
+
+  const stopBatch = async (batchId: string) => {
+    setStoppingId(batchId)
+    try {
+      await patchJson(`/api/batches/${batchId}`, { action: 'cancel' })
+      toast.success('Generation stopped')
+      refreshBatches()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not stop')
+    } finally {
+      setStoppingId(null)
+    }
+  }
 
   const scopeBody = React.useMemo(
     () => ({
@@ -347,6 +361,17 @@ export function GenerateClient() {
                   >
                     {batch.status}
                   </Badge>
+
+                  {(batch.status === 'running' || batch.status === 'queued') && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => stopBatch(batch.id)}
+                      disabled={stoppingId === batch.id}
+                    >
+                      <Ban size={12} /> Stop
+                    </Button>
+                  )}
 
                   {batch.completedJobs > 0 && (
                     <a

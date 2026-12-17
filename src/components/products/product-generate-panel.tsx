@@ -13,8 +13,8 @@
 import * as React from 'react'
 import useSWR from 'swr'
 import { toast } from 'sonner'
-import { Download, Loader2, Play } from 'lucide-react'
-import { fetcher, postJson } from '@/lib/api'
+import { Ban, Download, Loader2, Play } from 'lucide-react'
+import { fetcher, patchJson, postJson } from '@/lib/api'
 import { jitterMs } from '@/lib/polling'
 import { Button, Panel, PanelHeader, Progress, Select } from '@/components/ui/primitives'
 import type { BatchRecord, TemplateRecord } from '@/db/types'
@@ -47,26 +47,41 @@ export function ProductGeneratePanel({
   // `onSuccess` fires once per completed fetch, which is the right place to
   // react to "the batch just finished" — unlike an effect watching derived
   // render state, it cannot re-trigger itself by writing the state it reads.
-  const { data: progress } = useSWR<{ batch: BatchRecord; waitingForWorker: boolean }>(
-    batchId ? `/api/batches/${batchId}` : null,
-    fetcher,
-    {
-      refreshInterval: latest =>
-        latest?.batch.status === 'running' || latest?.batch.status === 'queued' ? jitterMs(1200) : 0,
-      onSuccess: latest => {
-        const status = latest.batch.status
-        if (status === 'completed' || status === 'failed' || status === 'cancelled') {
-          onGenerated()
-          setBatchId(null)
-        }
-      },
-    }
-  )
+  const { data: progress, mutate: refreshProgress } = useSWR<{
+    batch: BatchRecord
+    waitingForWorker: boolean
+  }>(batchId ? `/api/batches/${batchId}` : null, fetcher, {
+    refreshInterval: latest =>
+      latest?.batch.status === 'running' || latest?.batch.status === 'queued' ? jitterMs(1200) : 0,
+    onSuccess: latest => {
+      const status = latest.batch.status
+      if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+        onGenerated()
+        setBatchId(null)
+      }
+    },
+  })
 
   const finished =
     progress?.batch.status === 'completed' ||
     progress?.batch.status === 'failed' ||
     progress?.batch.status === 'cancelled'
+
+  const [stopping, setStopping] = React.useState(false)
+
+  const stop = async () => {
+    if (!batchId) return
+    setStopping(true)
+    try {
+      await patchJson(`/api/batches/${batchId}`, { action: 'cancel' })
+      toast.success('Generation stopped')
+      refreshProgress()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not stop')
+    } finally {
+      setStopping(false)
+    }
+  }
 
   const start = async () => {
     if (!templateId) return
@@ -119,6 +134,11 @@ export function ProductGeneratePanel({
               {starting || running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
               {running ? 'Generating…' : 'Generate all'}
             </Button>
+            {running && (
+              <Button variant="ghost" onClick={stop} disabled={stopping}>
+                <Ban size={14} /> Stop
+              </Button>
+            )}
           </div>
         }
       />

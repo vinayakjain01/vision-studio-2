@@ -20,8 +20,8 @@
 import * as React from 'react'
 import useSWR from 'swr'
 import { toast } from 'sonner'
-import { Download, Loader2, Play } from 'lucide-react'
-import { fetcher, postJson } from '@/lib/api'
+import { Ban, Download, Loader2, Play } from 'lucide-react'
+import { fetcher, patchJson, postJson } from '@/lib/api'
 import { jitterMs } from '@/lib/polling'
 import { Button, Panel, Progress, Select } from '@/components/ui/primitives'
 import type { BatchRecord, TemplateRecord } from '@/db/types'
@@ -59,22 +59,37 @@ export function BulkGeneratePanel({
   const [downloadBatchId, setDownloadBatchId] = React.useState<string | null>(null)
   const [exportSettings, setExportSettings] = React.useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS)
 
-  const { data: progress } = useSWR<{ batch: BatchRecord; waitingForWorker: boolean }>(
-    batchId ? `/api/batches/${batchId}` : null,
-    fetcher,
-    {
-      refreshInterval: latest =>
-        latest?.batch.status === 'running' || latest?.batch.status === 'queued' ? jitterMs(1200) : 0,
-      onSuccess: latest => {
-        const status = latest.batch.status
-        if (status === 'completed' || status === 'failed' || status === 'cancelled') {
-          onGenerated()
-          if (latest.batch.completedJobs > 0) setDownloadBatchId(latest.batch.id)
-          setBatchId(null)
-        }
-      },
+  const { data: progress, mutate: refreshProgress } = useSWR<{
+    batch: BatchRecord
+    waitingForWorker: boolean
+  }>(batchId ? `/api/batches/${batchId}` : null, fetcher, {
+    refreshInterval: latest =>
+      latest?.batch.status === 'running' || latest?.batch.status === 'queued' ? jitterMs(1200) : 0,
+    onSuccess: latest => {
+      const status = latest.batch.status
+      if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+        onGenerated()
+        if (latest.batch.completedJobs > 0) setDownloadBatchId(latest.batch.id)
+        setBatchId(null)
+      }
+    },
+  })
+
+  const [stopping, setStopping] = React.useState(false)
+
+  const stop = async () => {
+    if (!batchId) return
+    setStopping(true)
+    try {
+      await patchJson(`/api/batches/${batchId}`, { action: 'cancel' })
+      toast.success('Generation stopped')
+      refreshProgress()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not stop')
+    } finally {
+      setStopping(false)
     }
-  )
+  }
 
   const running = !!batchId
 
@@ -131,6 +146,12 @@ export function BulkGeneratePanel({
           {starting || running ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
           {running ? 'Generating…' : 'Generate'}
         </Button>
+
+        {running && (
+          <Button size="sm" variant="ghost" onClick={stop} disabled={stopping}>
+            <Ban size={13} /> Stop
+          </Button>
+        )}
 
         {downloadBatchId && !running && (
           <>
