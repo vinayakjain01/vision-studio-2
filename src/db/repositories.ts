@@ -562,7 +562,15 @@ function toVision(row: any): VisionRecord {
 }
 
 export const visionAnalyses = {
-  /** Store an analysis, replacing any previous row for the same hash+version. */
+  /**
+   * Store an analysis, replacing any previous row for the same hash+version.
+   *
+   * The conflict path must NOT touch `id` — `creatives.vision_id` references
+   * it with no `ON UPDATE CASCADE`, so reassigning it here throws a foreign
+   * key violation for any image that already has a generated creative
+   * (silently, since the caller treats a cache-write failure as non-fatal),
+   * leaving a force re-analysis computed-but-never-saved.
+   */
   put(metadata: VisionMetadata): VisionRecord {
     const db = getDb()
     const id = newId('vis')
@@ -573,7 +581,6 @@ export const visionAnalyses = {
          overall_confidence, payload, model_versions, duration_ms, error, created_at
        ) VALUES (?,?,?,?,?,'ready',?,?,?,?,?,?,?,?,?,?,NULL,?)
        ON CONFLICT (source_hash, engine_version) DO UPDATE SET
-         id = excluded.id,
          schema_version = excluded.schema_version,
          provider = excluded.provider,
          status = 'ready',
