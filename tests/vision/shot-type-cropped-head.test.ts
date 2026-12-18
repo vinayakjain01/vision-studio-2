@@ -128,31 +128,10 @@ describe('classifyShot — a keypoint-only head cropped off at the top of frame 
     expect(result.signals.touchesTop).toBe(false)
   })
 
-  it('a REAL face detection still counts as headVisible even when it touches the top edge — the gate is keypoint-path only', () => {
-    const face: FaceDetection = {
-      box: { left: 350, top: 0, right: 450, bottom: 140 },
-      score: 0.95,
-      landmarks: null,
-      roll: null,
-    }
-    const ctx = makeContext({
-      person: makePerson(KEYPOINT_ONLY_HEAD),
-      face,
-      anchors: BASE_ANCHORS,
-      subjectBox: { left: 100, top: 0, right: 700, bottom: 1490 },
-    })
-
-    const result = classifyShot(ctx)
-
-    expect(result.signals.headVisible).toBe(true)
-    expect(result.type).toBe('half_body')
-  })
-
   it('does not affect a genuine back-facing shot with no head evidence at all (issue 12 remains intact)', () => {
-    // `headVisible`'s `!touchesTop` gate (this fix) only applies to the
-    // keypoint-evidence path — it has nothing to say about a shot with NO
-    // head evidence of any kind, keypoint or face. That separate branch
-    // (issue 12) got its OWN `!touchesTop` gate later (2026-10-23, a
+    // `headVisible`'s `!touchesTop` gate has nothing to say about a shot
+    // with NO head evidence of any kind, keypoint or face. That separate
+    // branch (issue 12) got its OWN `!touchesTop` gate later (2026-10-23, a
     // different real tenant's photo) — see
     // tests/vision/shot-type-back-facing.test.ts for that one specifically.
     // This test keeps subjectBox comfortably inside the frame so it isn't
@@ -175,5 +154,72 @@ describe('classifyShot — a keypoint-only head cropped off at the top of frame 
     expect(result.type).toBe('full_body')
     expect(result.signals.headVisible).toBe(false)
     expect(result.signals.touchesTop).toBe(false)
+  })
+})
+
+/**
+ * User-reported (2026-12-18, real photo: a velvet blazer shot cropped
+ * through the jawline — eyes and forehead above the top of the frame, chin
+ * and jaw the only part of the face actually in it): a template restricted
+ * to `full_body` shots applied to this photo anyway, because the face
+ * detector still produced a detection for the visible fragment. A face box
+ * is clamped to the image's own bounds (`clampBox`, the ONNX face
+ * provider), so a face the crop cuts through looks, at the data level,
+ * identical to a small face that simply happens to sit flush against the
+ * top edge — both have `box.top` at or near 0. Before this fix, `headVisible`
+ * gated only the keypoint-evidence path on `!touchesTop`; a face detection
+ * was trusted unconditionally, regardless of whether it touched the frame
+ * edge the same way.
+ */
+describe('classifyShot — a face detection cropped off at the top of frame is not full_body', () => {
+  const CROPPED_FACE: FaceDetection = {
+    // Clamped flush against the top edge — the real face extends above the
+    // frame; only the jaw/chin fragment within it was detected.
+    box: { left: 350, top: 0, right: 450, bottom: 140 },
+    score: 0.95,
+    landmarks: null,
+    roll: null,
+  }
+
+  const FULL_BODY_ANCHORS: Anchors = {
+    shoulder_center: anchor(400, 200, 0.8),
+    hip_center: anchor(400, 800, 0.8),
+    knee_center: anchor(400, 1200, 0.8),
+    ankle_center: anchor(400, 1480, 0.8),
+  }
+
+  const LEGS_VISIBLE = makeKeypoints({
+    left_knee: { x: 380, y: 1200, score: 0.8, visible: true },
+    right_knee: { x: 420, y: 1200, score: 0.8, visible: true },
+    left_ankle: { x: 380, y: 1480, score: 0.6, visible: true },
+    right_ankle: { x: 420, y: 1480, score: 0.6, visible: true },
+  })
+
+  it('classifies product_only when the cropped face touches the top edge (the real head is above the frame)', () => {
+    const ctx = makeContext({
+      person: makePerson(LEGS_VISIBLE),
+      face: CROPPED_FACE,
+      anchors: FULL_BODY_ANCHORS,
+      subjectBox: { left: 100, top: 0, right: 700, bottom: 1490 }, // top === 0: touches top
+    })
+
+    const result = classifyShot(ctx)
+
+    expect(result.signals.headVisible).toBe(false)
+    expect(result.type).toBe('product_only')
+  })
+
+  it('still classifies full_body when the same face does NOT touch the top edge (a genuinely well-framed head)', () => {
+    const ctx = makeContext({
+      person: makePerson(LEGS_VISIBLE),
+      face: { ...CROPPED_FACE, box: { ...CROPPED_FACE.box, top: 60, bottom: 200 } },
+      anchors: FULL_BODY_ANCHORS,
+      subjectBox: { left: 100, top: 40, right: 700, bottom: 1490 }, // comfortable margin above the head
+    })
+
+    const result = classifyShot(ctx)
+
+    expect(result.signals.headVisible).toBe(true)
+    expect(result.type).toBe('full_body')
   })
 })

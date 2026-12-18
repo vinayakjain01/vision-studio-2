@@ -365,20 +365,36 @@ function computeSignals(ctx: ShotContext): ShotSignals {
     // detection, and many are simply models photographed from behind, whose
     // ears and hair the pose model still resolves.
     //
-    // The keypoint path is further gated by `!touchesTop`: a keypoint-only
-    // "head" on a subject that touches the top of the frame is a head
-    // genuinely cropped off by the shot, not a model facing away. Confirmed
-    // against a real catalog photo (DSC08870.jpg): no face detected, but a
-    // head keypoint cleared the floor, `personHeightRatio` ~1.00 and the
-    // subject box touching BOTH the top and bottom edges — the head is cut
-    // off at the frame's top, not turned from the camera. The user wanted
-    // this treated the same as a neckline-down crop (`product_only`), not
-    // `half_body`. Checked against every other keypoint-only-head photo in
-    // the same catalog (17 total): this was the only one touching the top
-    // edge — every genuine back-facing full-body/half-body shot has the
-    // whole head comfortably inside the frame, so this gate doesn't touch
-    // them.
-    headVisible: ctx.face !== null || (headKeypointSeen && !touchesTop),
+    // Both paths are gated by `!touchesTop`: a "head" on a subject that
+    // touches the top of the frame is a head genuinely cropped off by the
+    // shot, not a model facing away or a normal, properly-composed photo —
+    // properly composed photography always leaves some margin above the
+    // head, so touching the edge is itself the signal something is missing,
+    // regardless of which detector supplied the "head".
+    //
+    // Keypoint path confirmed against a real catalog photo (DSC08870.jpg):
+    // no face detected, but a head keypoint cleared the floor,
+    // `personHeightRatio` ~1.00 and the subject box touching BOTH the top
+    // and bottom edges — the head is cut off at the frame's top, not turned
+    // from the camera. The user wanted this treated the same as a
+    // neckline-down crop (`product_only`), not `half_body`. Checked against
+    // every other keypoint-only-head photo in the same catalog (17 total):
+    // this was the only one touching the top edge — every genuine
+    // back-facing full-body/half-body shot has the whole head comfortably
+    // inside the frame, so this gate doesn't touch them.
+    //
+    // Face path gated the same way (added 2026-12-18, user-reported): a
+    // face box is clamped to the image bounds (see `clampBox` in the ONNX
+    // face provider), so a face the crop cuts through — chin and jaw
+    // visible, eyes and forehead above the frame — still produces a
+    // detection, just one clamped flush against the top edge instead of a
+    // box that extends past it. Ungated, that counted as a fully-resolved
+    // head: a real catalog photo cropped through the jawline classified
+    // `full_body` and a template pinning `head_top` to a fixed canvas %
+    // then had no real head to pin it to. A genuine close-up with the face
+    // simply framed near the top is unaffected — that path is decided
+    // earlier, by `faceHeightRatio`, before `headVisible` is ever consulted.
+    headVisible: (ctx.face !== null && !touchesTop) || (headKeypointSeen && !touchesTop),
     shouldersVisible: has('shoulder_center') || has('shoulder_left') || has('shoulder_right'),
     hipsVisible: has('hip_center'),
     kneesVisible: has('knee_center'),
